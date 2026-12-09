@@ -10,14 +10,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Clonar aml-psdk con submodulos
+      - name: Clonar AML (cabeceras del cargador)
         run: |
-          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/AndroidModLoader/aml-psdk.git psdk
-          find psdk -maxdepth 3 -not -path '*/.git*' | head -n 80
+          git clone --depth 1 https://github.com/RusJJ/AndroidModLoader.git aml
+          find aml -maxdepth 2 -not -path '*/.git*' | head -n 60
 
       - name: Localizar cabeceras
         run: |
-          H=$(find psdk -name amlmod.h | head -n1)
+          H=$(find aml -name amlmod.h | head -n1)
           test -n "$H" || { echo "No se encontro amlmod.h"; exit 1; }
           D=$(dirname "$H")
           if [ "$(basename "$D")" = "mod" ]; then
@@ -27,7 +27,8 @@ jobs:
             ln -s "$GITHUB_WORKSPACE/$D" "$GITHUB_WORKSPACE/inc/mod"
             INC="$GITHUB_WORKSPACE/inc"
           fi
-          echo "PSDK_INC=$(cd "$INC" && pwd)" >> "$GITHUB_ENV"
+          echo "AML_INC=$(cd "$INC" && pwd)" >> "$GITHUB_ENV"
+          echo "Cabeceras en: $INC"
 
       - name: Compilar (arm64-v8a)
         run: |
@@ -35,7 +36,7 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE=$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake \
             -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 \
             -DCMAKE_BUILD_TYPE=Release \
-            -DAML_PSDK_DIR="$PSDK_INC"
+            -DAML_PSDK_DIR="$AML_INC"
           cmake --build build
 
       - uses: actions/upload-artifact@v4
