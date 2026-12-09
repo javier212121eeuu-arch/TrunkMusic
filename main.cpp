@@ -7,6 +7,11 @@
 #include <aml-psdk/game_sa/entity/PlayerPed.h>
 #include <aml-psdk/game_sa/entity/Placeable.h>
 #include <aml-psdk/game_sa/entity/Camera.h>
+#include <aml-psdk/game_sa/Events.h>
+#include <aml-psdk/game_sa/engine/Sprite2d.h>
+#include <aml-psdk/game_sa/engine/RsGlobal.h>
+#include <aml-psdk/gta_base/Rect.h>
+#include <aml-psdk/gta_base/RGBA.h>
 #include <mod/config.h>
 #include <cstdio>
 #include <cstring>
@@ -20,7 +25,7 @@
 #include <dirent.h>
 #include <strings.h>
 
-MYMODCFG(net.trunkmusic.vehiclecontrol, Trunk Music & Vehicle Control, 0.5.0, Javi)
+MYMODCFG(net.trunkmusic.vehiclecontrol, Trunk Music & Vehicle Control, 0.6.0, Javi)
 
 static const char* kBaseDir = "/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa";
 static std::atomic<float> g_volume{0.6f};
@@ -100,7 +105,7 @@ static void PlayerThread()
     }
 }
 
-static bool g_inVeh = false;
+static std::atomic<bool> g_inVeh{false};
 static bool g_hasTrunk = false;
 static float g_trunkX = 0, g_trunkY = 0, g_trunkZ = 0;
 static int g_frame = 0;
@@ -181,10 +186,51 @@ DECL_HOOKv(CTimer__Update)
     }
 }
 
+// ---------- PRUEBA DE PANTALLA (v0.6.0) ----------
+static void OnDraw()
+{
+    float W = (float)RsGlobal.maximumWidth;
+    float H = (float)RsGlobal.maximumHeight;
+
+    static bool sizeLogged = false;
+    if (!sizeLogged)
+    {
+        sizeLogged = true;
+        char b[120];
+        snprintf(b, sizeof(b), "PANTALLA %.0f x %.0f", W, H);
+        Log(b);
+    }
+
+    if (!g_inVeh) return;
+
+    float w = W * 0.25f;
+    float h = H * 0.12f;
+    float x2 = W - W * 0.02f;
+    float x1 = x2 - w;
+    float yTop = H * 0.05f;
+    float yBot = yTop + h;
+
+    // CRect(left, bottom, right, top): el 2do valor es el borde de arriba en pantalla (y menor)
+    CRect r(x1, yTop, x2, yBot);
+    CRGBA color(0, 0, 0, 160);
+    CSprite2d::DrawRect(r, color);
+}
+
+static std::atomic<int> g_touchLogs{0};
+static void OnTouch(int actionType, int trackNum, int x, int y)
+{
+    if (g_touchLogs.fetch_add(1) >= 80) return;
+    char b[160];
+    snprintf(b, sizeof(b), "TOQUE accion=%d dedo=%d x=%d y=%d", actionType, trackNum, x, y);
+    Log(b);
+}
+
 ON_MOD_LOAD()
 {
     logger->SetTag("TrunkMusicVC");
     HOOK(CTimer__Update, CTimer::Update);
-    Log("v0.5.0 musica posicional estereo activa");
+    Events::drawingEvent += OnDraw;
+    Events::touchScreenEvent += OnTouch;
+    Log("v0.6.0 musica posicional + prueba de pantalla");
     std::thread(PlayerThread).detach();
 }
