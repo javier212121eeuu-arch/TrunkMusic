@@ -20,6 +20,7 @@ add_library(TrunkMusic SHARED main.cpp ${AML_SRC})
 target_include_directories(TrunkMusic PRIVATE ${AML_PSDK_DIR})
 set_target_properties(TrunkMusic PROPERTIES OUTPUT_NAME "TrunkMusic" PREFIX "lib")
 target_link_libraries(TrunkMusic log)
+
 # aml-psdk (se descarga solo)
 set(PSDK_DIR "${CMAKE_SOURCE_DIR}/third_party/aml-psdk-repo")
 if(NOT EXISTS "${PSDK_DIR}/aml-psdk")
@@ -29,7 +30,8 @@ file(GLOB_RECURSE PSDK_SRC "${PSDK_DIR}/aml-psdk/*.cpp")
 list(FILTER PSDK_SRC EXCLUDE REGEX "TestBuild\\.cpp$")
 target_sources(TrunkMusic PRIVATE ${PSDK_SRC})
 target_include_directories(TrunkMusic PRIVATE "${PSDK_DIR}")
-# Temporal: lista dónde define el SDK las funciones del jugador y el vehículo
-execute_process(COMMAND grep -rnE "GetPosition|GetForward|m_matrix|m_pMatrix|class CPlaceable" "${PSDK_DIR}/aml-psdk"
+
+# Temporal: lista donde define el SDK las funciones de dibujo y toque
+execute_process(COMMAND grep -rnE -m 2 "CFont|CSprite2d|CWidget|Touch|DrawRect" "${PSDK_DIR}/aml-psdk/game_sa"
   OUTPUT_VARIABLE PSDK_FIND)
 message(STATUS "PSDK_FIND:\n${PSDK_FIND}")
