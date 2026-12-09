@@ -6,6 +6,501 @@
 #include <aml-psdk/gta_base/RGBA.h>
 #include <aml-psdk/game_sa/engine/Font.h>
 
+#include <cstdint>
+#include <cstdlib>
+#include <dlfcn.h>
+
+// ===================== PNG MINIMO (sin librerias) =====================
+struct InfState
+{
+    const uint8_t* in;
+    size_t inLen, inPos;
+    uint32_t bitbuf;
+    int bitcnt;
+    uint8_t* out;
+    size_t outCap, outPos;
+    bool err;
+};
+
+struct Huff
+{
+    short count[16];
+    short symbol[288];
+};
+
+static int InfBits(InfState& s, int need)
+{
+    long val = (long)s.bitbuf;
+    while (s.bitcnt < need)
+    {
+        if (s.inPos >= s.inLen) { s.err = true; return 0; }
+        val |= (long)s.in[s.inPos++] << s.bitcnt;
+        s.bitcnt += 8;
+    }
+    s.bitbuf = (uint32_t)(val >> need);
+    s.bitcnt -= need;
+    return (int)(val & ((1L << need) - 1));
+}
+
+static int InfDecode(InfState& s, const Huff& h)
+{
+    int code = 0, first = 0, index = 0;
+    for (int len = 1; len <= 15; len++)
+    {
+        code |= InfBits(s, 1);
+        if (s.err) return -1;
+        int count = h.count[len];
+        if (code - count < first)
+            return h.symbol[index + (code - first)];
+        index += count;
+        first += count;
+        first <<= 1;
+        code <<= 1;
+    }
+    return -1;
+}
+
+static int InfConstruct(Huff& h, const short* length, int n)
+{
+    for (int l = 0; l <= 15; l++) h.count[l] = 0;
+    for (int i = 0; i < n; i++) h.count[length[i]]++;
+    if (h.count[0] == n) return 0;
+
+    int left = 1;
+    for (int l = 1; l <= 15; l++)
+    {
+        left <<= 1;
+        left -= h.count[l];
+        if (left < 0) return left;
+    }
+
+    short offs[16];
+    offs[1] = 0;
+    for (int l = 1; l < 15; l++) offs[l + 1] = offs[l] + h.count[l];
+    for (int i = 0; i < n; i++)
+        if (length[i] != 0) h.symbol[offs[length[i]]++] = (short)i;
+    return left;
+}
+
+static int InfCodes(InfState& s, const Huff& lc, const Huff& dc)
+{
+    static const short lens[29] = {3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258};
+    static const short lext[29] = {0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0};
+    static const short dists[30] = {1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577};
+    static const short dext[30] = {0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13};
+
+    for (;;)
+    {
+        int sym = InfDecode(s, lc);
+        if (sym < 0) return -1;
+
+        if (sym < 256)
+        {
+            if (s.outPos >= s.outCap) return -1;
+            s.out[s.outPos++] = (uint8_t)sym;
+        }
+        else if (sym == 256)
+            return 0;
+        else
+        {
+            sym -= 257;
+            if (sym >= 29) return -1;
+
+            int len = lens[sym] + InfBits(s, lext[sym]);
+            int ds = InfDecode(s, dc);
+            if (ds < 0 || ds >= 30) return -1;
+
+            size_t dist = (size_t)(dists[ds] + InfBits(s, dext[ds]));
+            if (s.err || dist > s.outPos || s.outPos + (size_t)len > s.outCap)
+                return -1;
+
+            while (len--)
+            {
+                s.out[s.outPos] = s.out[s.outPos - dist];
+                s.outPos++;
+            }
+        }
+    }
+}
+
+static int InfDynamic(InfState& s)
+{
+    static const short order[19] = {16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15};
+
+    int nlen = InfBits(s, 5) + 257;
+    int ndist = InfBits(s, 5) + 1;
+    int ncode = InfBits(s, 4) + 4;
+    if (s.err || nlen > 286 || ndist > 30) return -1;
+
+    short lengths[320];
+    int idx;
+    for (idx = 0; idx < ncode; idx++) lengths[order[idx]] = (short)InfBits(s, 3);
+    for (; idx < 19; idx++) lengths[order[idx]] = 0;
+
+    Huff lencode;
+    if (InfConstruct(lencode, lengths, 19) != 0) return -1;
+
+    idx = 0;
+    while (idx < nlen + ndist)
+    {
+        int sym = InfDecode(s, lencode);
+        if (sym < 0) return -1;
+
+        if (sym < 16)
+            lengths[idx++] = (short)sym;
+        else
+        {
+            int len = 0, rep;
+            if (sym == 16)
+            {
+                if (idx == 0) return -1;
+                len = lengths[idx - 1];
+                rep = 3 + InfBits(s, 2);
+            }
+            else if (sym == 17)
+                rep = 3 + InfBits(s, 3);
+            else
+                rep = 11 + InfBits(s, 7);
+
+            if (idx + rep > nlen + ndist) return -1;
+            while (rep--) lengths[idx++] = (short)len;
+        }
+    }
+
+    if (s.err || lengths[256] == 0) return -1;
+
+    Huff lc, dc;
+    int e = InfConstruct(lc, lengths, nlen);
+    if (e < 0 || (e > 0 && nlen - lc.count[0] != 1)) return -1;
+    e = InfConstruct(dc, lengths + nlen, ndist);
+    if (e < 0 || (e > 0 && ndist - dc.count[0] != 1)) return -1;
+
+    return InfCodes(s, lc, dc);
+}
+
+static int Inflate(InfState& s)
+{
+    static Huff fl, fd;
+    static bool fixedInit = false;
+
+    if (!fixedInit)
+    {
+        short l[320];
+        int i;
+        for (i = 0; i < 144; i++) l[i] = 8;
+        for (; i < 256; i++) l[i] = 9;
+        for (; i < 280; i++) l[i] = 7;
+        for (; i < 288; i++) l[i] = 8;
+        InfConstruct(fl, l, 288);
+        for (i = 0; i < 30; i++) l[i] = 5;
+        InfConstruct(fd, l, 30);
+        fixedInit = true;
+    }
+
+    s.bitbuf = 0;
+    s.bitcnt = 0;
+    s.err = false;
+    s.outPos = 0;
+
+    int last;
+    do
+    {
+        last = InfBits(s, 1);
+        int type = InfBits(s, 2);
+        if (s.err) return -1;
+
+        int r;
+        if (type == 0)
+        {
+            s.bitbuf = 0;
+            s.bitcnt = 0;
+            if (s.inPos + 4 > s.inLen) return -1;
+            unsigned len = s.in[s.inPos] | (s.in[s.inPos + 1] << 8);
+            unsigned nlen = s.in[s.inPos + 2] | (s.in[s.inPos + 3] << 8);
+            s.inPos += 4;
+            if (len != (~nlen & 0xFFFF)) return -1;
+            if (s.inPos + len > s.inLen || s.outPos + len > s.outCap) return -1;
+            memcpy(s.out + s.outPos, s.in + s.inPos, len);
+            s.inPos += len;
+            s.outPos += len;
+            r = 0;
+        }
+        else if (type == 1)
+            r = InfCodes(s, fl, fd);
+        else if (type == 2)
+            r = InfDynamic(s);
+        else
+            return -1;
+
+        if (r != 0) return -1;
+    } while (!last);
+
+    return 0;
+}
+
+static uint32_t Be32(const uint8_t* p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+// Lee un PNG de 8 bits (RGB o RGBA, sin entrelazado) y lo devuelve como RGBA.
+static bool LoadPngRGBA(const char* path, std::vector<uint8_t>& out, int& W, int& H)
+{
+    FILE* f = fopen(path, "rb");
+    if (!f) return false;
+
+    std::vector<uint8_t> file;
+    fseek(f, 0, SEEK_END);
+    long fsz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (fsz < 33) { fclose(f); return false; }
+    file.resize((size_t)fsz);
+    size_t rd = fread(file.data(), 1, (size_t)fsz, f);
+    fclose(f);
+    if (rd != (size_t)fsz) return false;
+
+    static const uint8_t sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    if (memcmp(file.data(), sig, 8) != 0) return false;
+
+    size_t p = 8;
+    W = H = 0;
+    int bd = 0, ct = 0, il = 0;
+    std::vector<uint8_t> idat;
+
+    while (p + 12 <= file.size())
+    {
+        uint32_t len = Be32(&file[p]);
+        const uint8_t* type = &file[p + 4];
+        if (p + 12 + (size_t)len > file.size()) break;
+        const uint8_t* d = &file[p + 8];
+
+        if (!memcmp(type, "IHDR", 4) && len >= 13)
+        {
+            W = (int)Be32(d);
+            H = (int)Be32(d + 4);
+            bd = d[8];
+            ct = d[9];
+            il = d[12];
+        }
+        else if (!memcmp(type, "IDAT", 4))
+            idat.insert(idat.end(), d, d + len);
+        else if (!memcmp(type, "IEND", 4))
+            break;
+
+        p += 12 + (size_t)len;
+    }
+
+    if (W <= 0 || H <= 0 || W > 8192 || H > 8192 ||
+        bd != 8 || il != 0 || (ct != 6 && ct != 2) || idat.size() < 3)
+        return false;
+
+    int bpp = (ct == 6) ? 4 : 3;
+    size_t stride = (size_t)W * bpp;
+    size_t rawSize = (stride + 1) * (size_t)H;
+    std::vector<uint8_t> raw(rawSize);
+
+    InfState s;
+    memset(&s, 0, sizeof(s));
+    s.in = idat.data() + 2; // salta la cabecera zlib
+    s.inLen = idat.size() - 2;
+    s.out = raw.data();
+    s.outCap = rawSize;
+
+    if (Inflate(s) != 0 || s.outPos != rawSize) return false;
+
+    out.assign((size_t)W * H * 4, 255);
+    std::vector<uint8_t> prev(stride, 0), cur(stride, 0);
+
+    for (int y = 0; y < H; y++)
+    {
+        int ft = raw[(size_t)y * (stride + 1)];
+        const uint8_t* src = &raw[(size_t)y * (stride + 1) + 1];
+
+        for (size_t i = 0; i < stride; i++)
+        {
+            int a = (i >= (size_t)bpp) ? cur[i - bpp] : 0;
+            int b = prev[i];
+            int c = (i >= (size_t)bpp) ? prev[i - bpp] : 0;
+            int x = src[i];
+            int v;
+
+            switch (ft)
+            {
+                case 0: v = x; break;
+                case 1: v = x + a; break;
+                case 2: v = x + b; break;
+                case 3: v = x + ((a + b) >> 1); break;
+                case 4:
+                {
+                    int pp = a + b - c;
+                    int pa = abs(pp - a), pb = abs(pp - b), pc = abs(pp - c);
+                    int pr = (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c);
+                    v = x + pr;
+                    break;
+                }
+                default: return false;
+            }
+            cur[i] = (uint8_t)v;
+        }
+
+        uint8_t* dst = &out[(size_t)y * W * 4];
+        for (int x = 0; x < W; x++)
+        {
+            dst[x * 4 + 0] = cur[x * bpp + 0];
+            dst[x * 4 + 1] = cur[x * bpp + 1];
+            dst[x * 4 + 2] = cur[x * bpp + 2];
+            dst[x * 4 + 3] = (bpp == 4) ? cur[x * 4 + 3] : 255;
+        }
+
+        prev = cur;
+    }
+
+    return true;
+}
+
+// Reduce/ajusta la imagen a un tamano exacto (potencia de 2) con interpolacion bilineal.
+static void ResizeRGBA(const std::vector<uint8_t>& src, int sw, int sh,
+                       std::vector<uint8_t>& dst, int dw, int dh)
+{
+    dst.assign((size_t)dw * dh * 4, 0);
+
+    for (int y = 0; y < dh; y++)
+    {
+        float fy = ((float)y + 0.5f) * sh / dh - 0.5f;
+        int y0 = (int)floorf(fy);
+        float ty = fy - y0;
+        int y1 = y0 + 1;
+        if (y0 < 0) y0 = 0;
+        if (y1 < 0) y1 = 0;
+        if (y0 > sh - 1) y0 = sh - 1;
+        if (y1 > sh - 1) y1 = sh - 1;
+
+        for (int x = 0; x < dw; x++)
+        {
+            float fx = ((float)x + 0.5f) * sw / dw - 0.5f;
+            int x0 = (int)floorf(fx);
+            float tx = fx - x0;
+            int x1 = x0 + 1;
+            if (x0 < 0) x0 = 0;
+            if (x1 < 0) x1 = 0;
+            if (x0 > sw - 1) x0 = sw - 1;
+            if (x1 > sw - 1) x1 = sw - 1;
+
+            for (int c = 0; c < 4; c++)
+            {
+                float p00 = src[((size_t)y0 * sw + x0) * 4 + c];
+                float p10 = src[((size_t)y0 * sw + x1) * 4 + c];
+                float p01 = src[((size_t)y1 * sw + x0) * 4 + c];
+                float p11 = src[((size_t)y1 * sw + x1) * 4 + c];
+                float v = (p00 * (1 - tx) + p10 * tx) * (1 - ty) +
+                          (p01 * (1 - tx) + p11 * tx) * ty;
+                dst[((size_t)y * dw + x) * 4 + c] = (uint8_t)(v + 0.5f);
+            }
+        }
+    }
+}
+// =====================================================================
+
+// ===================== SKIN (imagen de la radio) =====================
+// Copia tu PNG en la carpeta del juego con este nombre:
+//   <kBaseDir>/TrunkMusicSkin.png
+// Si no existe o falla, la radio se dibuja con formas simples.
+static CSprite2d g_skin;
+static bool g_skinTried = false;
+static bool g_skinOk = false;
+
+static const float kSkinW = 1080.0f; // tamano original de tu PNG
+static const float kSkinH = 280.0f;
+
+static void* FindGameSym(const char* mangled, const char* plain)
+{
+    static void* h = nullptr;
+
+    if (!h)
+    {
+        h = dlopen("libGTASA.so", RTLD_NOW | RTLD_NOLOAD);
+        if (!h) h = dlopen("libGTASA.so", RTLD_NOW);
+    }
+
+    if (!h) return nullptr;
+
+    void* p = dlsym(h, mangled);
+    if (!p) p = dlsym(h, plain);
+    return p;
+}
+
+static void TryLoadSkin()
+{
+    g_skinTried = true;
+
+    char path[512];
+    snprintf(path, sizeof(path), "%s/TrunkMusicSkin.png", kBaseDir);
+
+    std::vector<uint8_t> px, rs;
+    int w = 0, h = 0;
+
+    if (!LoadPngRGBA(path, px, w, h))
+    {
+        Log("SKIN: no se pudo leer TrunkMusicSkin.png (revisa nombre y carpeta).");
+        return;
+    }
+
+    char b[100];
+    snprintf(b, sizeof(b), "SKIN: PNG leido %d x %d", w, h);
+    Log(b);
+
+    // Textura de 1024 x 256 (potencias de 2: lo mas seguro para el motor).
+    ResizeRGBA(px, w, h, rs, 1024, 256);
+
+    typedef void* (*FnCreate)(int, int, int, int);
+    typedef unsigned char* (*FnLock)(void*, unsigned char, int);
+    typedef int (*FnUnlock)(void*);
+    typedef void* (*FnTex)(void*);
+
+    FnCreate rc = (FnCreate)FindGameSym("_Z14RwRasterCreateiiii", "RwRasterCreate");
+    FnLock rl = (FnLock)FindGameSym("_Z12RwRasterLockP8RwRasterhi", "RwRasterLock");
+    FnUnlock ru = (FnUnlock)FindGameSym("_Z14RwRasterUnlockP8RwRaster", "RwRasterUnlock");
+    FnTex rt = (FnTex)FindGameSym("_Z15RwTextureCreateP8RwRaster", "RwTextureCreate");
+
+    if (!rc || !rl || !ru || !rt)
+    {
+        snprintf(b, sizeof(b), "SKIN: faltan funciones del juego (c=%d l=%d u=%d t=%d)",
+                 rc ? 1 : 0, rl ? 1 : 0, ru ? 1 : 0, rt ? 1 : 0);
+        Log(b);
+        return;
+    }
+
+    void* ras = rc(1024, 256, 32, 0x04 | 0x0500); // textura 8888
+    if (!ras)
+    {
+        Log("SKIN: RwRasterCreate fallo.");
+        return;
+    }
+
+    unsigned char* dst = rl(ras, 0, 0x02); // bloqueo de escritura
+    if (!dst)
+    {
+        Log("SKIN: RwRasterLock fallo.");
+        return;
+    }
+
+    memcpy(dst, rs.data(), rs.size());
+    ru(ras);
+
+    void* tex = rt(ras);
+    if (!tex)
+    {
+        Log("SKIN: RwTextureCreate fallo.");
+        return;
+    }
+
+    g_skin.m_pTexture = reinterpret_cast<decltype(g_skin.m_pTexture)>(tex);
+    g_skinOk = true;
+    Log("SKIN: textura creada correctamente.");
+}
+// =====================================================================
+
 enum
 {
     BTN_PREV = 0,
@@ -23,7 +518,7 @@ struct Box
 
 static Box g_panel;
 static Box g_btn[BTN_COUNT];
-static Box g_volBar;
+static Box g_volBar; // ahora es la barra de progreso de la cancion
 
 static int g_flashBtn = -1;
 static long long g_flashUntil = 0;
@@ -107,6 +602,16 @@ static void SavePanelSettings()
     Log("Posición y tamaño del panel guardados.");
 }
 
+// Convierte coordenadas de tu PNG (1080 x 280) a pantalla.
+static Box SB(float x0, float y0, float x1, float y1)
+{
+    float sx = (g_panel.r - g_panel.l) / kSkinW;
+    float sy = (g_panel.b - g_panel.t) / kSkinH;
+
+    return { g_panel.l + x0 * sx, g_panel.t + y0 * sy,
+             g_panel.l + x1 * sx, g_panel.t + y1 * sy };
+}
+
 static void Layout()
 {
     float W = (float)RsGlobal.maximumWidth;
@@ -116,7 +621,7 @@ static void Layout()
         return;
 
     float pw = W * 0.28f * g_panelScale;
-    float ph = pw * 0.26f; // proporción de radio de coche
+    float ph = pw * (kSkinH / kSkinW); // misma proporcion que tu PNG
 
     if (!g_panelInitialized)
     {
@@ -135,24 +640,17 @@ static void Layout()
     if (g_panelX + pw > W) g_panelX = W - pw;
     if (g_panelY + ph > H) g_panelY = H - ph;
 
-    float px = g_panelX;
-    float py = g_panelY;
+    g_panel = { g_panelX, g_panelY, g_panelX + pw, g_panelY + ph };
 
-    g_panel = { px, py, px + pw, py + ph };
-
-    // Botones: franja inferior de la pantalla central.
-    float dl = px + pw * 0.27f;
-    float dr = px + pw * 0.80f;
-    float bw = (dr - dl) / BTN_COUNT;
+    // Los 5 botones fisicos de abajo de tu radio.
+    static const float cx[BTN_COUNT] = { 331.0f, 432.0f, 531.0f, 628.0f, 726.0f };
+    static const float hw[BTN_COUNT] = { 58.0f, 46.0f, 46.0f, 46.0f, 46.0f };
 
     for (int i = 0; i < BTN_COUNT; i++)
-    {
-        g_btn[i] = { dl + i * bw, py + ph * 0.66f,
-                     dl + (i + 1) * bw, py + ph * 0.92f };
-    }
+        g_btn[i] = SB(cx[i] - hw[i], 205.0f, cx[i] + hw[i], 258.0f);
 
-    // Volumen: línea fina bajo el texto.
-    g_volBar = { dl + 6.0f, py + ph * 0.58f, dr - 6.0f, py + ph * 0.62f };
+    // Barra de progreso dentro de la pantalla.
+    g_volBar = SB(380.0f, 148.0f, 945.0f, 154.0f);
 }
 
 static void FillBox(float l, float t, float r, float b, const CRGBA& c)
@@ -199,10 +697,10 @@ static void VGrad(const Box& b, CRGBA a, CRGBA z, int steps = 12)
 }
 
 // Ajusta estos numeros si el texto se ve muy grande o muy chico.
-static const float kTitleScale = 0.45f;
-static const float kSmallScale = 0.34f;
-static const int kTitleMaxChars = 24;
-static const int kArtistMaxChars = 30;
+static const float kTitleScale = 0.40f;
+static const float kSmallScale = 0.30f;
+static const int kTitleMaxChars = 20;
+static const int kArtistMaxChars = 26;
 
 static void DrawText(float x, float y, float sx, float sy,
                      const CRGBA& c, const char* s)
@@ -311,63 +809,67 @@ static void OnDraw()
     if (!RadioVisible())
         return;
 
+    // La textura se crea una sola vez, en el hilo de dibujo.
+    if (!g_skinTried)
+        TryLoadSkin();
+
     Layout();
 
     long long now = NowMs();
 
-    float px = g_panel.l, py = g_panel.t;
-    float pw = g_panel.r - g_panel.l;
-    float ph = g_panel.b - g_panel.t;
+    float sx = (g_panel.r - g_panel.l) / kSkinW;
+    float sy = (g_panel.b - g_panel.t) / kSkinH;
 
     CRGBA accent(40, 150, 255, 255);
     CRGBA white(255, 255, 255, 255);
 
-    // Carcasa + borde azul.
-    FillBox(g_panel, CRGBA(25, 70, 130, 255));
-    Box inner = { px + 2.0f, py + 2.0f, g_panel.r - 2.0f, g_panel.b - 2.0f };
-    VGrad(inner, CRGBA(28, 34, 48, 245), CRGBA(8, 10, 18, 245));
-
-    // Perilla de volumen (izquierda).
-    float kx = px + pw * 0.14f;
-    float ky = py + ph * 0.5f;
-    float kr = ph * 0.38f;
-
-    FillCircle(kx, ky, kr, CRGBA(20, 80, 160, 255));
-
-    for (int i = 0; i < 8; i++)
+    // ---------- Carcasa ----------
+    if (g_skinOk)
     {
-        uint8_t v = (uint8_t)(90 + i * 20);
-        FillCircle(kx, ky - i * 0.4f, kr * (0.92f - i * 0.09f),
-                   CRGBA(v, v, (uint8_t)(v + 10), 255));
+        CRect rc(g_panel.l, g_panel.t, g_panel.r, g_panel.b);
+        g_skin.Draw(rc, white);
+    }
+    else
+    {
+        // Respaldo si no hay skin: formas simples en las mismas posiciones.
+        FillBox(g_panel, CRGBA(25, 70, 130, 255));
+        Box inner = { g_panel.l + 2.0f, g_panel.t + 2.0f,
+                      g_panel.r - 2.0f, g_panel.b - 2.0f };
+        VGrad(inner, CRGBA(28, 34, 48, 245), CRGBA(8, 10, 18, 245));
+        FillCircle(g_panel.l + 210.0f * sx, g_panel.t + 142.0f * sy,
+                   72.0f * sx, CRGBA(20, 80, 160, 255));
+        FillCircle(g_panel.l + 210.0f * sx, g_panel.t + 142.0f * sy,
+                   60.0f * sx, CRGBA(150, 155, 165, 255));
+        FillBox(SB(337.0f, 42.0f, 1015.0f, 188.0f), CRGBA(4, 10, 22, 255));
     }
 
+    // ---------- Perilla: marca el volumen ----------
     float frac = g_userVol.load() / kUserVolMax;
     if (frac < 0.0f) frac = 0.0f;
     if (frac > 1.0f) frac = 1.0f;
 
-    float ang = 2.356f - frac * 4.712f; // de 135 a -135 grados
-    FillCircle(kx + cosf(ang) * kr * 0.62f,
-               ky - sinf(ang) * kr * 0.62f,
-               kr * 0.08f, accent);
+    float kx = g_panel.l + 210.0f * sx;
+    float ky = g_panel.t + 142.0f * sy;
+    float ang = 3.927f - frac * 4.712f; // de 225 a -45 grados
+    FillCircle(kx + cosf(ang) * 66.0f * sx,
+               ky - sinf(ang) * 66.0f * sy,
+               4.5f * sx, CRGBA(170, 220, 255, 255));
 
-    // Pantalla central.
-    Box scr = { px + pw * 0.27f, py + ph * 0.12f,
-                px + pw * 0.80f, py + ph * 0.88f };
-    FillBox(scr, CRGBA(4, 10, 22, 255));
-    FillBox(scr.l, scr.t, scr.r, scr.t + 1.5f, CRGBA(30, 90, 170, 255));
+    // ---------- Botones: destello e iconos ----------
+    static const float bcx[BTN_COUNT] = { 331.0f, 432.0f, 531.0f, 628.0f, 726.0f };
 
-    // Botones (sin fondo; destello al tocar).
     for (int i = 0; i < BTN_COUNT; i++)
     {
         bool fl = (g_flashBtn == i && now < g_flashUntil);
 
         if (fl)
-            FillBox(g_btn[i], CRGBA(40, 150, 255, 120));
+            FillBox(g_btn[i], CRGBA(40, 150, 255, 110));
 
-        DrawIcon(i, g_btn[i], fl ? white : accent);
+        Box ib = SB(bcx[i] - 22.0f, 203.0f, bcx[i] + 22.0f, 243.0f);
+        DrawIcon(i, ib, fl ? white : CRGBA(120, 190, 255, 255));
     }
 
-    // Barra de progreso de la cancion.
+    // ---------- Barra de progreso ----------
     float posS = g_posSec.load();
     float lenS = g_lenSec.load();
     float prog = (lenS > 0.5f) ? posS / lenS : 0.0f;
@@ -379,7 +881,7 @@ static void OnDraw()
             g_volBar.l + (g_volBar.r - g_volBar.l) * prog,
             g_volBar.b, accent);
 
-    // Texto: titulo, artista y tiempo.
+    // ---------- Texto: titulo, artista y tiempo ----------
     std::string title, artist;
     {
         std::lock_guard<std::mutex> il(g_infoMtx);
@@ -391,13 +893,13 @@ static void OnDraw()
         title = "TrunkMusic";
 
     float unit = ((float)RsGlobal.maximumHeight / 448.0f) * g_panelScale;
-    float tx = scr.l + pw * 0.012f;
+    float tx = g_panel.l + 380.0f * sx;
 
-    DrawText(tx, py + ph * 0.14f, kTitleScale * unit * 0.62f,
+    DrawText(tx, g_panel.t + 60.0f * sy, kTitleScale * unit * 0.62f,
              kTitleScale * unit, white, Cut(title, kTitleMaxChars).c_str());
 
     if (!artist.empty())
-        DrawText(tx, py + ph * 0.31f, kSmallScale * unit * 0.62f,
+        DrawText(tx, g_panel.t + 90.0f * sy, kSmallScale * unit * 0.62f,
                  kSmallScale * unit, CRGBA(150, 190, 255, 255),
                  Cut(artist, kArtistMaxChars).c_str());
 
@@ -409,29 +911,24 @@ static void OnDraw()
     else
         snprintf(tb, sizeof(tb), "%02d:%02d", ps / 60, ps % 60);
 
-    DrawText(tx, py + ph * 0.43f, kSmallScale * unit * 0.62f,
+    DrawText(tx, g_panel.t + 114.0f * sy, kSmallScale * unit * 0.62f,
              kSmallScale * unit, accent, tb);
 
-    // Ecualizador real (derecha).
-    float ex = px + pw * 0.83f;
-    float eb = py + ph * 0.80f;
-    float ew = pw * 0.0095f;
-    float gap = pw * 0.0035f;
-
+    // ---------- Ecualizador real (derecha de la pantalla) ----------
     for (int i = 0; i < kEqBands; i++)
     {
-        float h = ph * 0.55f * (0.06f + 0.94f * g_eq[i].load());
-        FillBox(ex + i * (ew + gap), eb - h,
-                ex + i * (ew + gap) + ew, eb, accent);
+        float h = 6.0f + 64.0f * g_eq[i].load();
+        float x0 = 800.0f + i * 12.0f;
+        FillBox(SB(x0, 140.0f - h, x0 + 8.0f, 140.0f), accent);
     }
 
-    // Marca de redimensionar (esquina inferior derecha).
+    // ---------- Marca de redimensionar ----------
     for (int i = 0; i < 3; i++)
     {
         float off = 4.0f + i * 3.5f;
         FillBox(g_panel.r - off - 3.0f, g_panel.b - 3.0f,
                 g_panel.r - 3.0f, g_panel.b - off - 3.0f,
-                CRGBA(120, 160, 210, 255));
+                CRGBA(120, 160, 210, 150));
     }
 }
 
