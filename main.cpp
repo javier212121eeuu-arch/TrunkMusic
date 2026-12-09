@@ -9,6 +9,7 @@
 #include <aml-psdk/game_sa/entity/Camera.h>
 #include <aml-psdk/game_sa/Events.h>
 #include <mod/config.h>
+
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -23,12 +24,14 @@
 #include <dirent.h>
 #include <strings.h>
 
-MYMODCFG(net.trunkmusic.vehiclecontrol, Trunk Music & Vehicle Control, 0.8.0, Javi)
+MYMODCFG(net.trunkmusic.vehiclecontrol, Trunk Music & Vehicle Control, 0.9.0, Javi)
 
-static const char* kBaseDir = "/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa";
-static std::atomic<float> g_userVol{1.0f};  // volumen de los botones
-static std::atomic<int> g_cmd{0};           // 1=siguiente 2=anterior 3=pausa/play
-static std::atomic<bool> g_paused{false};   // estado del carro activo (para el icono)
+static const char* kBaseDir =
+    "/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa";
+
+static std::atomic<float> g_userVol{1.0f};
+static std::atomic<int> g_cmd{0}; // 1=siguiente, 2=anterior, 3=pausa/play
+static std::atomic<bool> g_paused{false};
 static std::atomic<bool> g_inVeh{false};
 
 static const float kUserVolMax = 1.5f;
@@ -56,33 +59,37 @@ static std::vector<std::string> ListSongs(const std::string& dir)
     std::vector<std::string> out;
     DIR* d = opendir(dir.c_str());
     if (!d) return out;
+
     while (dirent* en = readdir(d))
     {
         const char* n = en->d_name;
         if (HasExt(n, ".mp3") || HasExt(n, ".wav") || HasExt(n, ".flac"))
             out.push_back(dir + "/" + n);
     }
+
     closedir(d);
     return out;
 }
 
-// Un "Track" = la musica de UN carro
-struct Track {
+// Un Track representa el reproductor independiente de un vehículo.
+struct Track
+{
     void* veh = nullptr;
     ma_sound snd;
     bool loaded = false;
-    bool paused = true;    // arranca en pausa
+    bool paused = true;
     bool dead = false;
     bool goPrev = false;
     int cur = -1;
+    ma_uint64 pausedCursor = 0;
     std::vector<int> history;
-    float x = 0, y = 0, z = 0;   // donde esta su cajuela
-    float vol = 0, pan = 0;
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    float vol = 0.0f, pan = 0.0f;
 };
 
 static std::list<Track*> g_tracks;
 static std::mutex g_mtx;
-static Track* g_active = nullptr;   // carro donde estas ahora
+static Track* g_active = nullptr;
 static Track* g_lastActive = nullptr;
 static int g_frame = 0;
 
@@ -92,6 +99,26 @@ static const float kFarDist = 45.0f;
 static const float kTrunkBack = 2.5f;
 static const float kPanFull = 8.0f;
 static const float kPanMax = 0.9f;
+
+static void PauseTrack(Track* t)
+{
+    if (!t || !t->loaded || t->paused) return;
+
+    // Guardar la posición antes de detener el sonido.
+    ma_sound_get_cursor_in_pcm_frames(&t->snd, &t->pausedCursor);
+    ma_sound_stop(&t->snd);
+    t->paused = true;
+}
+
+static void ResumeTrack(Track* t)
+{
+    if (!t || !t->loaded || !t->paused) return;
+
+    // Restaurar la posición y continuar desde donde quedó.
+    ma_sound_seek_to_pcm_frame(&t->snd, t->pausedCursor);
+    ma_sound_start(&t->snd);
+    t->paused = false;
+}
 
 static void PlayerThread()
 {
@@ -103,11 +130,20 @@ static void PlayerThread()
         Log("ERROR: no se pudo iniciar el audio.");
         return;
     }
+
     Log("Audio iniciado.");
 
-    std::vector<std::string> songs = ListSongs(std::string(kBaseDir) + "/Music");
+    std::vector<std::string> songs =
+        ListSongs(std::string(kBaseDir) + "/Music");
+
     Log("Canciones encontradas: " + std::to_string(songs.size()));
-    if (songs.empty()) return;
+
+    if (songs.empty())
+    {
+        Log("No hay canciones en la carpeta Music.");
+        ma_engine_uninit(&engine);
+        return;
+    }
 
     std::mt19937 rng(std::random_device{}());
 
@@ -120,46 +156,51 @@ static void PlayerThread()
             for (auto it = g_tracks.begin(); it != g_tracks.end();)
             {
                 Track* t = *it;
+
                 if (t->dead)
                 {
-                    if (t->loaded) ma_sound_uninit(&t->snd);
+                    if (t->loaded)
+                        ma_sound_uninit(&t->snd);
+
                     if (t == g_active) g_active = nullptr;
                     if (t == g_lastActive) g_lastActive = nullptr;
+
                     delete t;
                     it = g_tracks.erase(it);
-                    Log("Musica de un carro apagada (destruido)");
+                    Log("Reproductor eliminado: vehículo destruido.");
                     continue;
                 }
 
                 bool skip = false;
-                if (t == g_active && cmd)
+
+                if (t == g_active && cmd != 0)
                 {
                     if (cmd == 3)
                     {
-                        t->paused = !t->paused;
-                        if (t->loaded)
-                        {
-                            if (t->paused) ma_sound_stop(&t->snd);
-                            else ma_sound_start(&t->snd);
-                        }
+                        if (t->paused) ResumeTrack(t);
+                        else PauseTrack(t);
                     }
-                    else
+                    else if (cmd == 1 || cmd == 2)
                     {
                         skip = true;
                         t->goPrev = (cmd == 2);
                         t->paused = false;
+                        t->pausedCursor = 0;
                     }
                 }
 
-                if (t->loaded && (skip || ma_sound_at_end(&t->snd)))
+                if (t->loaded &&
+                    (skip || (!t->paused && ma_sound_at_end(&t->snd))))
                 {
                     ma_sound_uninit(&t->snd);
                     t->loaded = false;
+                    t->pausedCursor = 0;
                 }
 
                 if (!t->loaded)
                 {
-                    int idx;
+                    int idx = 0;
+
                     if (t->goPrev && !t->history.empty())
                     {
                         idx = t->history.back();
@@ -168,17 +209,28 @@ static void PlayerThread()
                     else
                     {
                         idx = (int)(rng() % songs.size());
-                        if (songs.size() > 1 && idx == t->cur) idx = (idx + 1) % (int)songs.size();
+
+                        if (songs.size() > 1 && idx == t->cur)
+                            idx = (idx + 1) % (int)songs.size();
+
                         if (t->cur >= 0)
                         {
                             t->history.push_back(t->cur);
-                            if (t->history.size() > 50) t->history.erase(t->history.begin());
+                            if (t->history.size() > 50)
+                                t->history.erase(t->history.begin());
                         }
                     }
+
                     t->goPrev = false;
                     t->cur = idx;
 
-                    if (ma_sound_init_from_file(&engine, songs[idx].c_str(), MA_SOUND_FLAG_STREAM, NULL, NULL, &t->snd) != MA_SUCCESS)
+                    if (ma_sound_init_from_file(
+                            &engine,
+                            songs[idx].c_str(),
+                            MA_SOUND_FLAG_STREAM,
+                            NULL,
+                            NULL,
+                            &t->snd) != MA_SUCCESS)
                     {
                         Log("No se pudo abrir: " + songs[idx]);
                         t->dead = true;
@@ -186,8 +238,12 @@ static void PlayerThread()
                     else
                     {
                         t->loaded = true;
-                        Log("Reproduciendo: " + songs[idx]);
-                        if (!t->paused) ma_sound_start(&t->snd);
+                        t->pausedCursor = 0;
+                        Log("Canción cargada: " + songs[idx]);
+
+                        // Los Tracks nuevos comienzan pausados.
+                        if (!t->paused)
+                            ma_sound_start(&t->snd);
                     }
                 }
 
@@ -196,10 +252,13 @@ static void PlayerThread()
                     ma_sound_set_volume(&t->snd, t->vol * g_userVol.load());
                     ma_sound_set_pan(&t->snd, t->pan);
                 }
+
                 ++it;
             }
+
             g_paused = g_active ? g_active->paused : false;
         }
+
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
 }
@@ -207,7 +266,9 @@ static void PlayerThread()
 DECL_HOOKv(CTimer__Update)
 {
     CTimer__Update();
-    if (++g_frame % 2 != 0) return;
+
+    if (++g_frame % 2 != 0)
+        return;
 
     CVehicle* veh = FindPlayerVehicle(-1, false);
     CVector p = FindPlayerCoors(-1);
@@ -221,45 +282,66 @@ DECL_HOOKv(CTimer__Update)
         CVector fw = plc->GetForward();
 
         Track* t = nullptr;
-        for (Track* x : g_tracks) if (x->veh == (void*)veh) { t = x; break; }
+
+        for (Track* x : g_tracks)
+        {
+            if (x->veh == (void*)veh)
+            {
+                t = x;
+                break;
+            }
+        }
+
         if (!t)
         {
             t = new Track();
             t->veh = (void*)veh;
             g_tracks.push_back(t);
-            Log("Carro nuevo: su musica arranca en pausa");
+            Log("Nuevo vehículo: reproductor creado en pausa.");
         }
+
+        // Cada entrada a un vehículo selecciona su reproductor y lo pausa.
+        bool enteringThisVehicle = (g_active != t);
+
+        if (enteringThisVehicle)
+        {
+            PauseTrack(t);
+            t->paused = true;
+            t->pausedCursor = t->loaded ? t->pausedCursor : 0;
+            Log("Entrada/cambio de vehículo: reproductor pausado.");
+        }
+
         t->x = vp.x - fw.x * kTrunkBack;
         t->y = vp.y - fw.y * kTrunkBack;
         t->z = vp.z - fw.z * kTrunkBack;
         t->vol = kBaseVol;
         t->pan = 0.0f;
+
         g_active = t;
         g_lastActive = t;
 
-        // si el carro explota contigo adentro, se apaga su musica
-        if (veh->m_fHealth <= 0.0f) t->dead = true;
+        // Si explota mientras el jugador sigue dentro, se elimina su reproductor.
+        if (veh->m_fHealth <= 0.0f)
+            t->dead = true;
 
-        if (!g_inVeh)
-        {
-            g_inVeh = true;
-            Log("SUBISTE al vehiculo");
-        }
+        if (!g_inVeh.exchange(true))
+            Log("SUBISTE al vehículo.");
     }
     else
     {
-        // justo al bajarte (o salir volando): revisa si el carro quedo destruido
-        if (g_inVeh && g_lastActive)
+        // Comprobación del último vehículo al salir.
+        // Se conserva el comportamiento del proyecto original.
+        if (g_inVeh.load() && g_lastActive)
         {
-            CVehicle* lv = (CVehicle*)g_lastActive->veh;
-            if (lv && lv->m_fHealth <= 0.0f) g_lastActive->dead = true;
+            CVehicle* lastVehicle = (CVehicle*)g_lastActive->veh;
+            if (lastVehicle && lastVehicle->m_fHealth <= 0.0f)
+                g_lastActive->dead = true;
         }
+
         g_active = nullptr;
-        if (g_inVeh)
-        {
-            g_inVeh = false;
-            Log("BAJASTE");
-        }
+
+        if (g_inVeh.exchange(false))
+            Log("BAJASTE del vehículo.");
     }
 
     CPlaceable* cam = reinterpret_cast<CPlaceable*>(&TheCamera);
@@ -268,19 +350,33 @@ DECL_HOOKv(CTimer__Update)
 
     for (Track* t : g_tracks)
     {
-        if (t == g_active) continue;
+        if (t == g_active || t->dead)
+            continue;
 
-        float dx = p.x - t->x, dy = p.y - t->y, dz = p.z - t->z;
+        float dx = p.x - t->x;
+        float dy = p.y - t->y;
+        float dz = p.z - t->z;
         float d = sqrtf(dx * dx + dy * dy + dz * dz);
+
         float f;
-        if (d <= kNearDist) f = 1.0f;
-        else if (d >= kFarDist) f = 0.0f;
-        else { f = 1.0f - (d - kNearDist) / (kFarDist - kNearDist); f = f * f; }
+
+        if (d <= kNearDist)
+            f = 1.0f;
+        else if (d >= kFarDist)
+            f = 0.0f;
+        else
+        {
+            f = 1.0f - (d - kNearDist) / (kFarDist - kNearDist);
+            f = f * f;
+        }
+
         t->vol = kBaseVol * f;
 
         float pan = 0.0f;
-        float tx = t->x - p.x, ty = t->y - p.y;
+        float tx = t->x - p.x;
+        float ty = t->y - p.y;
         float dxy = sqrtf(tx * tx + ty * ty);
+
         if (dxy > 0.1f && rlen > 0.01f)
         {
             pan = (tx * right.x + ty * right.y) / (dxy * rlen);
@@ -288,19 +384,24 @@ DECL_HOOKv(CTimer__Update)
             if (k > 1.0f) k = 1.0f;
             pan *= k * kPanMax;
         }
+
         t->pan = pan;
     }
 }
 
-// Radio flotante (panel y botones) en radio.h
+// Panel flotante.
 #include "radio.h"
 
 ON_MOD_LOAD()
 {
     logger->SetTag("TrunkMusicVC");
+
+    LoadPanelSettings();
+
     HOOK(CTimer__Update, CTimer::Update);
     Events::drawHudEvent += OnDraw;
     Events::touchScreenEvent += OnTouch;
-    Log("v0.8.0 musica independiente por carro");
+
+    Log("v0.9.0: reproductores independientes y panel ajustable.");
     std::thread(PlayerThread).detach();
 }
