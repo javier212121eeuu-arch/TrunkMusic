@@ -25,7 +25,7 @@
 #include <dirent.h>
 #include <strings.h>
 
-MYMODCFG(net.trunkmusic.vehiclecontrol, Trunk Music & Vehicle Control, 0.9.3, Javi)
+MYMODCFG(net.trunkmusic.vehiclecontrol, Trunk Music & Vehicle Control, 0.9.4, Javi)
 
 static const char* kBaseDir =
     "/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa";
@@ -169,6 +169,54 @@ static void TapProcess(ma_node* pNode, const float** ppIn, ma_uint32* pInCount,
 
 static ma_node_vtable g_tapVtable = { TapProcess, NULL, 1, 1, 0 };
 // ============================================================
+
+// ===================== INFO DE LA CANCION =====================
+static std::mutex g_infoMtx;
+static std::string g_infoTitle = "";
+static std::string g_infoArtist = "";
+static std::atomic<float> g_posSec{0.0f};
+static std::atomic<float> g_lenSec{0.0f};
+
+static std::string CleanText(const std::string& in)
+{
+    // La fuente del juego solo dibuja ASCII: se quitan acentos y simbolos raros.
+    std::string o;
+    for (unsigned char c : in)
+        if (c >= 32 && c < 127) o += (char)c;
+
+    size_t a = o.find_first_not_of(' ');
+    size_t b = o.find_last_not_of(' ');
+    if (a == std::string::npos) return "";
+    return o.substr(a, b - a + 1);
+}
+
+// Saca titulo y artista del nombre del archivo.
+// Si el nombre es "Artista - Titulo" los separa; si no, solo hay titulo.
+static void BuildInfo(const std::string& path, std::string& title, std::string& artist)
+{
+    size_t s = path.find_last_of('/');
+    std::string n = (s == std::string::npos) ? path : path.substr(s + 1);
+
+    size_t d = n.find_last_of('.');
+    if (d != std::string::npos) n.erase(d);
+
+    size_t p = n.find("(MP3");
+    if (p != std::string::npos) n.erase(p);
+
+    n = CleanText(n);
+    artist = "";
+    title = n;
+
+    size_t sep = n.find(" - ");
+    if (sep != std::string::npos)
+    {
+        artist = CleanText(n.substr(0, sep));
+        title = CleanText(n.substr(sep + 3));
+    }
+
+    if (title.empty()) title = "Sin titulo";
+}
+// ==============================================================
 
 // Un Track representa el reproductor independiente de un vehículo.
 struct Track
@@ -421,6 +469,47 @@ static void PlayerThread()
             }
 
             g_paused = g_active ? g_active->paused : false;
+
+            // Datos de la cancion que se muestran en la radio.
+            {
+                static Track* infoT = nullptr;
+                static int infoCur = -2;
+
+                Track* a = g_active ? g_active : g_lastActive;
+
+                if (a && !a->dead && a->loaded && a->cur >= 0 &&
+                    a->cur < (int)songs.size())
+                {
+                    if (a != infoT || a->cur != infoCur)
+                    {
+                        infoT = a;
+                        infoCur = a->cur;
+
+                        std::string ti, ar;
+                        BuildInfo(songs[a->cur], ti, ar);
+
+                        std::lock_guard<std::mutex> il(g_infoMtx);
+                        g_infoTitle = ti;
+                        g_infoArtist = ar;
+                    }
+
+                    ma_uint32 sr = 0;
+                    ma_sound_get_data_format(&a->snd, NULL, NULL, &sr, NULL, 0);
+
+                    ma_uint64 c = a->pausedCursor;
+                    if (!a->paused)
+                        ma_sound_get_cursor_in_pcm_frames(&a->snd, &c);
+
+                    ma_uint64 len = 0;
+                    ma_sound_get_length_in_pcm_frames(&a->snd, &len);
+
+                    if (sr > 0)
+                    {
+                        g_posSec.store((float)c / (float)sr);
+                        g_lenSec.store((float)len / (float)sr);
+                    }
+                }
+            }
         }
 
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -599,6 +688,6 @@ ON_MOD_LOAD()
     Events::userPauseEvent += OnUserPause;
     Events::userResumeEvent += OnUserResume;
 
-    Log("v0.9.3: ecualizador real + nuevo diseno de radio.");
+    Log("v0.9.4: texto de cancion, tiempo y barra de progreso.");
     std::thread(PlayerThread).detach();
 }
