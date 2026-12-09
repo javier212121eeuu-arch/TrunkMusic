@@ -23,6 +23,7 @@
 #include <cmath>
 #include <dirent.h>
 #include <strings.h>
+#include <aml-psdk/game_sa/entity/Vehicle.h>
 
 MYMODCFG(net.trunkmusic.vehiclecontrol, Trunk Music & Vehicle Control, 0.9.0, Javi)
 
