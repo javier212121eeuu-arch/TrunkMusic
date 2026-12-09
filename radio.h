@@ -478,15 +478,67 @@ static void TryLoadSkin()
         return;
     }
 
-    unsigned char* dst = rl(ras, 0, 0x02); // bloqueo de escritura
-    if (!dst)
+    // Camino 1 (mas seguro): pasar por una RwImage y dejar que el motor
+    // convierta los pixeles al formato interno de la textura.
+    typedef void* (*FnImgCreate)(int, int, int);
+    typedef void* (*FnImgAlloc)(void*);
+    typedef int (*FnImgDestroy)(void*);
+    typedef void* (*FnRasFromImg)(void*, void*);
+
+    FnImgCreate ic = (FnImgCreate)FindGameSym("_Z13RwImageCreateiii", "RwImageCreate");
+    FnImgAlloc ia = (FnImgAlloc)FindGameSym("_Z21RwImageAllocatePixelsP7RwImage", "RwImageAllocatePixels");
+    FnImgDestroy idy = (FnImgDestroy)FindGameSym("_Z14RwImageDestroyP7RwImage", "RwImageDestroy");
+    FnRasFromImg rsf = (FnRasFromImg)FindGameSym("_Z20RwRasterSetFromImageP8RwRasterP7RwImage", "RwRasterSetFromImage");
+
+    bool filled = false;
+
+    if (ic && ia && idy && rsf)
     {
-        Log("SKIN: RwRasterLock fallo.");
-        return;
+        void* img = ic(1024, 256, 32);
+
+        if (img && ia(img))
+        {
+            uint8_t* ib = (uint8_t*)img;
+            int iw = *(int*)(ib + 4);
+            int ih = *(int*)(ib + 8);
+            int idp = *(int*)(ib + 12);
+            int ist = *(int*)(ib + 16);
+            uint8_t* ipx = *(uint8_t**)(ib + 24);
+
+            snprintf(b, sizeof(b), "SKIN: RwImage %d x %d prof=%d stride=%d",
+                     iw, ih, idp, ist);
+            Log(b);
+
+            if (iw == 1024 && ih == 256 && idp == 32 && ist >= 4096 && ipx)
+            {
+                for (int y = 0; y < 256; y++)
+                    memcpy(ipx + (size_t)y * ist, rs.data() + (size_t)y * 4096, 4096);
+
+                if (rsf(ras, img))
+                {
+                    filled = true;
+                    Log("SKIN: pixeles cargados por RwImage.");
+                }
+            }
+
+            idy(img);
+        }
     }
 
-    memcpy(dst, rs.data(), rs.size());
-    ru(ras);
+    // Camino 2 (respaldo): escribir directo en el raster.
+    if (!filled)
+    {
+        unsigned char* dst = rl(ras, 0, 0x02); // bloqueo de escritura
+        if (!dst)
+        {
+            Log("SKIN: RwRasterLock fallo.");
+            return;
+        }
+
+        memcpy(dst, rs.data(), rs.size());
+        ru(ras);
+        Log("SKIN: pixeles cargados por RwRasterLock.");
+    }
 
     void* tex = rt(ras);
     if (!tex)
