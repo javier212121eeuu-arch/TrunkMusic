@@ -31,7 +31,7 @@ list(FILTER PSDK_SRC EXCLUDE REGEX "TestBuild\\.cpp$")
 target_sources(TrunkMusic PRIVATE ${PSDK_SRC})
 target_include_directories(TrunkMusic PRIVATE "${PSDK_DIR}")
 
-# Temporal: eventos, dibujo de rectangulos y texto del SDK
-execute_process(COMMAND grep -nE "EVENT_SYM|DrawRect|PrintString|SetFontStyle|SetScale|SetColor|SetOrientation" "${PSDK_DIR}/aml-psdk/game_sa/Events.h" "${PSDK_DIR}/aml-psdk/game_sa/engine/Sprite2d.h" "${PSDK_DIR}/aml-psdk/game_sa/engine/Font.h"
+# Temporal: como se registran los eventos, colores, rectangulos y tamano de pantalla
+execute_process(COMMAND sh -c "head -n 45 ${PSDK_DIR}/aml-psdk/game_sa/Events.h; echo ----RECT; grep -rnE -A8 '^(struct|class) (CRect|CRGBA)' ${PSDK_DIR}/aml-psdk/game_sa/base | head -n 40; echo ----SCREEN; grep -rnE 'RsGlobal|ScreenX|ScreenY|maximumWidth|GetScreenWidth|SCREEN_WIDTH' ${PSDK_DIR}/aml-psdk/game_sa | head -n 12"
   OUTPUT_VARIABLE PSDK_FIND)
 message(STATUS "PSDK_FIND:\n${PSDK_FIND}")
