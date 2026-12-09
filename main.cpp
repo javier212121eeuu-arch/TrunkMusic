@@ -5,6 +5,7 @@
 #include <mod/logger.h>
 #include <aml-psdk/game_sa/base/Timer.h>
 #include <aml-psdk/game_sa/entity/PlayerPed.h>
+#include <aml-psdk/game_sa/entity/Vehicle.h>
 #include <aml-psdk/game_sa/entity/Placeable.h>
 #include <aml-psdk/game_sa/entity/Camera.h>
 #include <aml-psdk/game_sa/Events.h>
@@ -23,13 +24,13 @@
 #include <cmath>
 #include <dirent.h>
 #include <strings.h>
-#include <aml-psdk/game_sa/entity/Vehicle.h>
 
-MYMODCFG(net.trunkmusic.vehiclecontrol, Trunk Music & Vehicle Control, 0.9.0, Javi)
+MYMODCFG(net.trunkmusic.vehiclecontrol, Trunk Music & Vehicle Control, 0.9.1, Javi)
 
 static const char* kBaseDir =
     "/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa";
 
+// Volumen que usan los botones - y +. Siempre refleja el carro activo.
 static std::atomic<float> g_userVol{1.0f};
 static std::atomic<int> g_cmd{0}; // 1=siguiente, 2=anterior, 3=pausa/play
 static std::atomic<bool> g_paused{false};
@@ -86,6 +87,7 @@ struct Track
     std::vector<int> history;
     float x = 0.0f, y = 0.0f, z = 0.0f;
     float vol = 0.0f, pan = 0.0f;
+    float userVol = 1.0f; // volumen propio de este carro
 };
 
 static std::list<Track*> g_tracks;
@@ -250,7 +252,8 @@ static void PlayerThread()
 
                 if (t->loaded)
                 {
-                    ma_sound_set_volume(&t->snd, t->vol * g_userVol.load());
+                    // Cada carro usa SU propio volumen.
+                    ma_sound_set_volume(&t->snd, t->vol * t->userVol);
                     ma_sound_set_pan(&t->snd, t->pan);
                 }
 
@@ -309,8 +312,14 @@ DECL_HOOKv(CTimer__Update)
             PauseTrack(t);
             t->paused = true;
             t->pausedCursor = t->loaded ? t->pausedCursor : 0;
+
+            // Los botones empiezan desde el volumen de ESTE carro.
+            g_userVol.store(t->userVol);
             Log("Entrada/cambio de vehículo: reproductor pausado.");
         }
+
+        // Los botones - y + solo modifican el volumen del carro activo.
+        t->userVol = g_userVol.load();
 
         t->x = vp.x - fw.x * kTrunkBack;
         t->y = vp.y - fw.y * kTrunkBack;
@@ -331,7 +340,6 @@ DECL_HOOKv(CTimer__Update)
     else
     {
         // Comprobación del último vehículo al salir.
-        // Se conserva el comportamiento del proyecto original.
         if (g_inVeh.load() && g_lastActive)
         {
             CVehicle* lastVehicle = (CVehicle*)g_lastActive->veh;
@@ -403,6 +411,6 @@ ON_MOD_LOAD()
     Events::drawHudEvent += OnDraw;
     Events::touchScreenEvent += OnTouch;
 
-    Log("v0.9.0: reproductores independientes y panel ajustable.");
+    Log("v0.9.1: volumen independiente por carro.");
     std::thread(PlayerThread).detach();
 }
