@@ -28,7 +28,7 @@ static int g_flashBtn = -1;
 static long long g_flashUntil = 0;
 static long long g_lastPress = 0;
 
-// Posición normalizada y escala del panel.
+// Posición y escala del panel.
 static float g_panelX = -1.0f;
 static float g_panelY = -1.0f;
 static float g_panelScale = 1.0f;
@@ -115,7 +115,7 @@ static void Layout()
         return;
 
     float pw = W * 0.28f * g_panelScale;
-    float ph = H * 0.17f * g_panelScale;
+    float ph = pw * 0.26f; // proporción de radio de coche
 
     if (!g_panelInitialized)
     {
@@ -139,24 +139,19 @@ static void Layout()
 
     g_panel = { px, py, px + pw, py + ph };
 
-    float m = pw * 0.03f;
-    float bw = (pw - m * (BTN_COUNT + 1)) / BTN_COUNT;
-
-    float bt = py + ph * 0.16f;
-    float bb = bt + ph * 0.49f;
+    // Botones: franja inferior de la pantalla central.
+    float dl = px + pw * 0.27f;
+    float dr = px + pw * 0.80f;
+    float bw = (dr - dl) / BTN_COUNT;
 
     for (int i = 0; i < BTN_COUNT; i++)
     {
-        float l = px + m + i * (bw + m);
-        g_btn[i] = { l, bt, l + bw, bb };
+        g_btn[i] = { dl + i * bw, py + ph * 0.66f,
+                     dl + (i + 1) * bw, py + ph * 0.92f };
     }
 
-    g_volBar = {
-        px + m,
-        py + ph * 0.77f,
-        px + pw - m,
-        py + ph * 0.87f
-    };
+    // Volumen: línea fina bajo el texto.
+    g_volBar = { dl + 6.0f, py + ph * 0.58f, dr - 6.0f, py + ph * 0.62f };
 }
 
 static void FillBox(float l, float t, float r, float b, const CRGBA& c)
@@ -168,6 +163,38 @@ static void FillBox(float l, float t, float r, float b, const CRGBA& c)
 static void FillBox(const Box& bx, const CRGBA& c)
 {
     FillBox(bx.l, bx.t, bx.r, bx.b, c);
+}
+
+static void FillCircle(float cx, float cy, float r, const CRGBA& c)
+{
+    int n = (int)(r * 2.0f);
+    if (n < 1) return;
+
+    float st = (r * 2.0f) / n;
+
+    for (int i = 0; i < n; i++)
+    {
+        float y = -r + (i + 0.5f) * st;
+        float hw = sqrtf(r * r - y * y);
+        FillBox(cx - hw, cy + y, cx + hw, cy + y + st + 0.5f, c);
+    }
+}
+
+static void VGrad(const Box& b, CRGBA a, CRGBA z, int steps = 12)
+{
+    float h = (b.b - b.t) / steps;
+
+    for (int i = 0; i < steps; i++)
+    {
+        float t = (float)i / (steps - 1);
+
+        CRGBA c((uint8_t)(a.r + (z.r - a.r) * t),
+                (uint8_t)(a.g + (z.g - a.g) * t),
+                (uint8_t)(a.b + (z.b - a.b) * t),
+                (uint8_t)(a.a + (z.a - a.a) * t));
+
+        FillBox(b.l, b.t + i * h, b.r, b.t + (i + 1) * h + 0.5f, c);
+    }
 }
 
 static void Wedge(float cx, float cy, float s, int dir, const CRGBA& c)
@@ -234,10 +261,10 @@ static void DrawIcon(int i, const Box& b, const CRGBA& w)
     }
 }
 
-// La radio solo existe mientras estás dentro de un carro vivo.
+// La radio solo existe mientras haya un carro vivo.
 static bool RadioVisible()
 {
-    return g_inVeh.load() && g_showRadio.load();
+    return g_showRadio.load();
 }
 
 static void OnDraw()
@@ -262,50 +289,84 @@ static void OnDraw()
 
     long long now = NowMs();
 
-    CRGBA bg(0, 0, 0, 170);
-    CRGBA btnC(45, 45, 45, 225);
-    CRGBA flashC(200, 200, 200, 235);
+    float px = g_panel.l, py = g_panel.t;
+    float pw = g_panel.r - g_panel.l;
+    float ph = g_panel.b - g_panel.t;
+
+    CRGBA accent(40, 150, 255, 255);
     CRGBA white(255, 255, 255, 255);
-    CRGBA barBg(70, 70, 70, 210);
-    CRGBA barFill(80, 200, 120, 255);
-    CRGBA grip(190, 190, 190, 230);
 
-    FillBox(g_panel, bg);
+    // Carcasa + borde azul.
+    FillBox(g_panel, CRGBA(25, 70, 130, 255));
+    Box inner = { px + 2.0f, py + 2.0f, g_panel.r - 2.0f, g_panel.b - 2.0f };
+    VGrad(inner, CRGBA(28, 34, 48, 245), CRGBA(8, 10, 18, 245));
 
-    // Asa para mover el panel: más grande y más visible.
-    // Se puede arrastrar desde cualquier zona libre, no solo desde aquí.
-    float cx = (g_panel.l + g_panel.r) * 0.5f;
-    float gw = (g_panel.r - g_panel.l) * 0.10f;
-    FillBox(cx - gw, g_panel.t + 6.0f,
-            cx + gw, g_panel.t + 11.0f, grip);
+    // Perilla de volumen (izquierda).
+    float kx = px + pw * 0.14f;
+    float ky = py + ph * 0.5f;
+    float kr = ph * 0.38f;
 
-    for (int i = 0; i < BTN_COUNT; i++)
+    FillCircle(kx, ky, kr, CRGBA(20, 80, 160, 255));
+
+    for (int i = 0; i < 8; i++)
     {
-        bool flash = (g_flashBtn == i && now < g_flashUntil);
-        FillBox(g_btn[i], flash ? flashC : btnC);
-        DrawIcon(i, g_btn[i],
-                 flash ? CRGBA(0, 0, 0, 255) : white);
+        uint8_t v = (uint8_t)(90 + i * 20);
+        FillCircle(kx, ky - i * 0.4f, kr * (0.92f - i * 0.09f),
+                   CRGBA(v, v, (uint8_t)(v + 10), 255));
     }
-
-    FillBox(g_volBar, barBg);
 
     float frac = g_userVol.load() / kUserVolMax;
     if (frac < 0.0f) frac = 0.0f;
     if (frac > 1.0f) frac = 1.0f;
 
+    float ang = 2.356f - frac * 4.712f; // de 135 a -135 grados
+    FillCircle(kx + cosf(ang) * kr * 0.62f,
+               ky - sinf(ang) * kr * 0.62f,
+               kr * 0.08f, accent);
+
+    // Pantalla central.
+    Box scr = { px + pw * 0.27f, py + ph * 0.12f,
+                px + pw * 0.80f, py + ph * 0.88f };
+    FillBox(scr, CRGBA(4, 10, 22, 255));
+    FillBox(scr.l, scr.t, scr.r, scr.t + 1.5f, CRGBA(30, 90, 170, 255));
+
+    // Botones (sin fondo; destello al tocar).
+    for (int i = 0; i < BTN_COUNT; i++)
+    {
+        bool fl = (g_flashBtn == i && now < g_flashUntil);
+
+        if (fl)
+            FillBox(g_btn[i], CRGBA(40, 150, 255, 120));
+
+        DrawIcon(i, g_btn[i], fl ? white : accent);
+    }
+
+    // Barra de volumen.
+    FillBox(g_volBar, CRGBA(25, 45, 80, 255));
     FillBox(g_volBar.l, g_volBar.t,
             g_volBar.l + (g_volBar.r - g_volBar.l) * frac,
-            g_volBar.b, barFill);
+            g_volBar.b, accent);
 
-    // Marca de redimensionamiento en la esquina inferior derecha.
-    float rx = g_panel.r;
-    float by = g_panel.b;
+    // Ecualizador real (derecha).
+    float ex = px + pw * 0.83f;
+    float eb = py + ph * 0.80f;
+    float ew = pw * 0.0095f;
+    float gap = pw * 0.0035f;
 
+    for (int i = 0; i < kEqBands; i++)
+    {
+        float h = ph * 0.55f * (0.06f + 0.94f * g_eq[i].load());
+        FillBox(ex + i * (ew + gap), eb - h,
+                ex + i * (ew + gap) + ew, eb, accent);
+    }
+
+    // Marca de redimensionar (esquina inferior derecha).
     for (int i = 0; i < 3; i++)
     {
-        float off = 5.0f + i * 4.0f;
-        FillBox(rx - off - 3.0f, by - 3.0f,
-                rx - 3.0f, by - off - 3.0f, white);
+        float off = 4.0f + i * 3.5f;
+        FillBox(g_panel.r - off - 3.0f, g_panel.b - 3.0f,
+                g_panel.r - 3.0f, g_panel.b - off - 3.0f,
+                CRGBA(120, 160, 210, 255));
     }
 }
 
@@ -324,7 +385,7 @@ static void OnTouch(int actionType, int trackNum, int x, int y)
         Log(b);
     }
 
-    // Si la radio se oculta (bajaste o explotó el carro), cancelar cualquier gesto.
+    // Si la radio se oculta (explotó el carro), cancelar cualquier gesto.
     if (!RadioVisible())
     {
         g_dragging = false;
@@ -454,8 +515,7 @@ static void OnTouch(int actionType, int trackNum, int x, int y)
         }
     }
 
-    // Cualquier otra zona del panel (franja superior, espacios entre botones,
-    // barra de volumen, parte de abajo): mover el panel.
+    // Cualquier otra zona del panel: mover el panel.
     g_dragging = true;
     g_resizing = false;
     g_touchId = trackNum;
