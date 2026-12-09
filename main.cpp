@@ -5,6 +5,7 @@
 #include <mod/logger.h>
 #include <aml-psdk/game_sa/base/Timer.h>
 #include <aml-psdk/game_sa/entity/PlayerPed.h>
+#include <aml-psdk/game_sa/entity/Placeable.h>
 #include <mod/config.h>
 #include <cstdio>
 #include <cstring>
@@ -116,8 +117,9 @@ DECL_HOOKv(CTimer__Update)
 
     if (veh)
     {
-        CVector vp = veh->GetPosition();
-        CVector fw = veh->GetForward();
+        CPlaceable* plc = reinterpret_cast<CPlaceable*>(veh);
+        CVector vp = plc->GetPosition();
+        CVector fw = plc->GetForward();
         g_trunkX = vp.x - fw.x * kTrunkBack;
         g_trunkY = vp.y - fw.y * kTrunkBack;
         g_trunkZ = vp.z - fw.z * kTrunkBack;
