@@ -31,7 +31,7 @@ list(FILTER PSDK_SRC EXCLUDE REGEX "TestBuild\\.cpp$")
 target_sources(TrunkMusic PRIVATE ${PSDK_SRC})
 target_include_directories(TrunkMusic PRIVATE "${PSDK_DIR}")
 
-# Temporal: como se registran los eventos, colores, rectangulos y tamano de pantalla
-execute_process(COMMAND sh -c "head -n 45 ${PSDK_DIR}/aml-psdk/game_sa/Events.h; echo ----RECT; grep -rnE -A8 '^(struct|class) (CRect|CRGBA)' ${PSDK_DIR}/aml-psdk/game_sa/base | head -n 40; echo ----SCREEN; grep -rnE 'RsGlobal|ScreenX|ScreenY|maximumWidth|GetScreenWidth|SCREEN_WIDTH' ${PSDK_DIR}/aml-psdk/game_sa | head -n 12"
+# Temporal: archivos de CRect/CRGBA, macro de eventos, touchScreenEvent y DrawRect
+execute_process(COMMAND sh -c "echo ----FILES; find ${PSDK_DIR}/aml-psdk -iname '*rect*'; find ${PSDK_DIR}/aml-psdk -iname '*rgba*'; echo ----RECT; for f in $(find ${PSDK_DIR}/aml-psdk -name 'Rect.h' -o -name 'RGBA.h' | head -n 2); do echo FILE $f; head -n 45 $f; done; echo ----MACRO; grep -rnE -A8 'define EVENT_(SYM|PLT)' ${PSDK_DIR}/aml-psdk | head -n 40; echo ----TOUCH; grep -rn 'touchScreenEvent' ${PSDK_DIR}/aml-psdk | head -n 5; echo ----DRAWRECT; grep -rn 'DrawRect' ${PSDK_DIR}/aml-psdk/game_sa/engine | head -n 5"
   OUTPUT_VARIABLE PSDK_FIND)
 message(STATUS "PSDK_FIND:\n${PSDK_FIND}")
