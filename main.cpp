@@ -13,12 +13,15 @@
 #include <thread>
 #include <chrono>
 #include <random>
+#include <atomic>
+#include <cmath>
 #include <dirent.h>
 #include <strings.h>
 
-MYMODCFG(net.trunkmusic.vehiclecontrol, Trunk Music & Vehicle Control, 0.2.0, Javi)
+MYMODCFG(net.trunkmusic.vehiclecontrol, Trunk Music & Vehicle Control, 0.4.0, Javi)
 
 static const char* kBaseDir = "/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa";
+static std::atomic<float> g_volume{0.6f};
 
 static void Log(const std::string& msg)
 {
@@ -81,45 +84,81 @@ static void PlayerThread()
             continue;
         }
         Log("Reproduciendo: " + file);
-        ma_sound_set_volume(&sound, 0.6f);
+        ma_sound_set_volume(&sound, g_volume.load());
         ma_sound_start(&sound);
         while (!ma_sound_at_end(&sound))
-            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        {
+            ma_sound_set_volume(&sound, g_volume.load());
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
         ma_sound_uninit(&sound);
     }
 }
-static CVehicle* g_lastVeh = nullptr;
+
 static bool g_inVeh = false;
+static bool g_hasTrunk = false;
+static float g_trunkX = 0, g_trunkY = 0, g_trunkZ = 0;
 static int g_frame = 0;
+
+static const float kBaseVol = 0.6f;
+static const float kNearDist = 4.0f;
+static const float kFarDist = 45.0f;
+static const float kTrunkBack = 2.5f;
 
 DECL_HOOKv(CTimer__Update)
 {
     CTimer__Update();
-    if (++g_frame % 15 != 0) return;
+    if (++g_frame % 2 != 0) return;
 
     CVehicle* veh = FindPlayerVehicle(-1, false);
     CVector p = FindPlayerCoors(-1);
-    char buf[160];
+    char buf[200];
 
-    if (veh && !g_inVeh)
+    if (veh)
     {
-        g_inVeh = true;
-        g_lastVeh = veh;
-        snprintf(buf, sizeof(buf), "SUBISTE al vehiculo %p en %.1f %.1f %.1f", (void*)veh, p.x, p.y, p.z);
-        Log(buf);
+        CVector vp = veh->GetPosition();
+        CVector fw = veh->GetForward();
+        g_trunkX = vp.x - fw.x * kTrunkBack;
+        g_trunkY = vp.y - fw.y * kTrunkBack;
+        g_trunkZ = vp.z - fw.z * kTrunkBack;
+        g_hasTrunk = true;
+        g_volume = kBaseVol;
+        if (!g_inVeh)
+        {
+            g_inVeh = true;
+            Log("SUBISTE al vehiculo");
+        }
     }
-    else if (!veh && g_inVeh)
+    else
     {
-        g_inVeh = false;
-        snprintf(buf, sizeof(buf), "BAJASTE del vehiculo %p en %.1f %.1f %.1f", (void*)g_lastVeh, p.x, p.y, p.z);
-        Log(buf);
+        if (g_inVeh)
+        {
+            g_inVeh = false;
+            snprintf(buf, sizeof(buf), "BAJASTE. Cajuela en %.1f %.1f %.1f", g_trunkX, g_trunkY, g_trunkZ);
+            Log(buf);
+        }
+        if (g_hasTrunk)
+        {
+            float dx = p.x - g_trunkX, dy = p.y - g_trunkY, dz = p.z - g_trunkZ;
+            float d = sqrtf(dx * dx + dy * dy + dz * dz);
+            float f;
+            if (d <= kNearDist) f = 1.0f;
+            else if (d >= kFarDist) f = 0.0f;
+            else { f = 1.0f - (d - kNearDist) / (kFarDist - kNearDist); f = f * f; }
+            g_volume = kBaseVol * f;
+            if (g_frame % 120 == 0)
+            {
+                snprintf(buf, sizeof(buf), "dist=%.1f vol=%.2f", d, kBaseVol * f);
+                Log(buf);
+            }
+        }
     }
 }
+
 ON_MOD_LOAD()
 {
     logger->SetTag("TrunkMusicVC");
-    Log("AML llamo a OnModLoad (v0.2.0).");
-        HOOK(CTimer__Update, CTimer::Update);
-    Log("v0.3.0 deteccion de vehiculo activa");
+    HOOK(CTimer__Update, CTimer::Update);
+    Log("v0.4.0 musica posicional activa");
     std::thread(PlayerThread).detach();
 }
