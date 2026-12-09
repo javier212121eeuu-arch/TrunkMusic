@@ -702,16 +702,37 @@ static const float kSmallScale = 0.30f;
 static const int kTitleMaxChars = 20;
 static const int kArtistMaxChars = 26;
 
+// CFont::SetColor del PSDK se cuelga en este juego (el color se pasa distinto).
+// Se llama directo a la funcion del juego, pasando el color por puntero.
+typedef void (*FnSetColor)(const CRGBA*);
+static FnSetColor g_setColor = nullptr;
+static bool g_setColorTried = false;
+
 static void DrawText(float x, float y, float sx, float sy,
                      const CRGBA& c, const char* s)
 {
+    if (!g_setColorTried)
+    {
+        g_setColorTried = true;
+        g_setColor = (FnSetColor)FindGameSym("_ZN5CFont8SetColorE5CRGBA",
+                                             "CFont_SetColor");
+        Log(g_setColor ? "TEXTO: SetColor encontrado."
+                       : "TEXTO: no se encontro SetColor (texto sin color propio).");
+    }
+
     CFont::SetBackground(false, false);
     CFont::SetProportional(true);
     CFont::SetWrapx(100000.0f);
     CFont::SetOrientation(1); // alineado a la izquierda
     CFont::SetFontStyle(1);
     CFont::SetScale(sx, sy);
-    CFont::SetColor(c);
+
+    if (g_setColor)
+    {
+        CRGBA tmp = c;
+        g_setColor(&tmp);
+    }
+
     CFont::PrintString(x, y, s);
 }
 
