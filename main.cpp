@@ -6,6 +6,7 @@
 #include <aml-psdk/game_sa/base/Timer.h>
 #include <aml-psdk/game_sa/entity/PlayerPed.h>
 #include <aml-psdk/game_sa/entity/Placeable.h>
+#include <aml-psdk/game_sa/entity/Camera.h>
 #include <mod/config.h>
 #include <cstdio>
 #include <cstring>
@@ -19,10 +20,11 @@
 #include <dirent.h>
 #include <strings.h>
 
-MYMODCFG(net.trunkmusic.vehiclecontrol, Trunk Music & Vehicle Control, 0.4.0, Javi)
+MYMODCFG(net.trunkmusic.vehiclecontrol, Trunk Music & Vehicle Control, 0.5.0, Javi)
 
 static const char* kBaseDir = "/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa";
 static std::atomic<float> g_volume{0.6f};
+static std::atomic<float> g_pan{0.0f};
 
 static void Log(const std::string& msg)
 {
@@ -86,10 +88,12 @@ static void PlayerThread()
         }
         Log("Reproduciendo: " + file);
         ma_sound_set_volume(&sound, g_volume.load());
+        ma_sound_set_pan(&sound, g_pan.load());
         ma_sound_start(&sound);
         while (!ma_sound_at_end(&sound))
         {
             ma_sound_set_volume(&sound, g_volume.load());
+            ma_sound_set_pan(&sound, g_pan.load());
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
         ma_sound_uninit(&sound);
@@ -105,6 +109,8 @@ static const float kBaseVol = 0.6f;
 static const float kNearDist = 4.0f;
 static const float kFarDist = 45.0f;
 static const float kTrunkBack = 2.5f;
+static const float kPanFull = 8.0f;
+static const float kPanMax = 0.9f;
 
 DECL_HOOKv(CTimer__Update)
 {
@@ -125,6 +131,7 @@ DECL_HOOKv(CTimer__Update)
         g_trunkZ = vp.z - fw.z * kTrunkBack;
         g_hasTrunk = true;
         g_volume = kBaseVol;
+        g_pan = 0.0f;
         if (!g_inVeh)
         {
             g_inVeh = true;
@@ -148,9 +155,26 @@ DECL_HOOKv(CTimer__Update)
             else if (d >= kFarDist) f = 0.0f;
             else { f = 1.0f - (d - kNearDist) / (kFarDist - kNearDist); f = f * f; }
             g_volume = kBaseVol * f;
+
+            // Estereo: lado del carro respecto a la camara
+            float pan = 0.0f;
+            CPlaceable* cam = reinterpret_cast<CPlaceable*>(&TheCamera);
+            CVector right = cam->GetRight();
+            float tx = g_trunkX - p.x, ty = g_trunkY - p.y;
+            float dxy = sqrtf(tx * tx + ty * ty);
+            float rlen = sqrtf(right.x * right.x + right.y * right.y);
+            if (dxy > 0.1f && rlen > 0.01f)
+            {
+                pan = (tx * right.x + ty * right.y) / (dxy * rlen);
+                float k = dxy / kPanFull;
+                if (k > 1.0f) k = 1.0f;
+                pan *= k * kPanMax;
+            }
+            g_pan = pan;
+
             if (g_frame % 120 == 0)
             {
-                snprintf(buf, sizeof(buf), "dist=%.1f vol=%.2f", d, kBaseVol * f);
+                snprintf(buf, sizeof(buf), "dist=%.1f vol=%.2f pan=%.2f", d, kBaseVol * f, pan);
                 Log(buf);
             }
         }
@@ -161,6 +185,6 @@ ON_MOD_LOAD()
 {
     logger->SetTag("TrunkMusicVC");
     HOOK(CTimer__Update, CTimer::Update);
-    Log("v0.4.0 musica posicional activa");
+    Log("v0.5.0 musica posicional estereo activa");
     std::thread(PlayerThread).detach();
 }
