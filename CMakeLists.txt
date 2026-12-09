@@ -30,6 +30,6 @@ list(FILTER PSDK_SRC EXCLUDE REGEX "TestBuild\\.cpp$")
 target_sources(TrunkMusic PRIVATE ${PSDK_SRC})
 target_include_directories(TrunkMusic PRIVATE "${PSDK_DIR}")
 # Temporal: lista dónde define el SDK las funciones del jugador y el vehículo
-execute_process(COMMAND grep -rnE "FindPlayerVehicle|FindPlayerCoors|FindPlayerPed" "${PSDK_DIR}/aml-psdk"
+execute_process(COMMAND grep -rnE "GetPosition|GetForward|m_matrix|m_pMatrix|class CPlaceable" "${PSDK_DIR}/aml-psdk"
   OUTPUT_VARIABLE PSDK_FIND)
 message(STATUS "PSDK_FIND:\n${PSDK_FIND}")
