@@ -4,6 +4,7 @@
 #include <mod/amlmod.h>
 #include <mod/logger.h>
 #include <aml-psdk/game_sa/base/Timer.h>
+#include <aml-psdk/game_sa/entity/PlayerPed.h>
 #include <mod/config.h>
 #include <cstdio>
 #include <cstring>
@@ -87,10 +88,38 @@ static void PlayerThread()
         ma_sound_uninit(&sound);
     }
 }
+static CVehicle* g_lastVeh = nullptr;
+static bool g_inVeh = false;
+static int g_frame = 0;
 
+DECL_HOOKv(CTimer__Update)
+{
+    CTimer__Update();
+    if (++g_frame % 15 != 0) return;
+
+    CVehicle* veh = FindPlayerVehicle(-1, false);
+    CVector p = FindPlayerCoors(-1);
+    char buf[160];
+
+    if (veh && !g_inVeh)
+    {
+        g_inVeh = true;
+        g_lastVeh = veh;
+        snprintf(buf, sizeof(buf), "SUBISTE al vehiculo %p en %.1f %.1f %.1f", (void*)veh, p.x, p.y, p.z);
+        Log(buf);
+    }
+    else if (!veh && g_inVeh)
+    {
+        g_inVeh = false;
+        snprintf(buf, sizeof(buf), "BAJASTE del vehiculo %p en %.1f %.1f %.1f", (void*)g_lastVeh, p.x, p.y, p.z);
+        Log(buf);
+    }
+}
 ON_MOD_LOAD()
 {
     logger->SetTag("TrunkMusicVC");
     Log("AML llamo a OnModLoad (v0.2.0).");
+        HOOK(CTimer__Update, CTimer::Update);
+    Log("v0.3.0 deteccion de vehiculo activa");
     std::thread(PlayerThread).detach();
 }
