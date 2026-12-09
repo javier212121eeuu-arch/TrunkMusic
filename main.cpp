@@ -25,7 +25,7 @@
 #include <dirent.h>
 #include <strings.h>
 
-MYMODCFG(net.trunkmusic.vehiclecontrol, Trunk Music & Vehicle Control, 0.9.2, Javi)
+MYMODCFG(net.trunkmusic.vehiclecontrol, Trunk Music & Vehicle Control, 0.9.3, Javi)
 
 static const char* kBaseDir =
     "/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa";
@@ -83,11 +83,100 @@ static std::vector<std::string> ListSongs(const std::string& dir)
     return out;
 }
 
+// ===================== ECUALIZADOR REAL =====================
+static const int kEqBands = 12;
+static std::atomic<float> g_eq[kEqBands];
+static ma_uint32 g_engCh = 2;
+static float g_engSr = 44100.0f;
+static const float kEqFloorDb = -75.0f; // sube si las barras se ven muy bajas
+static const float kEqTopDb = -20.0f;   // baja si las barras se ven pegadas al tope
+
+struct TapNode
+{
+    ma_node_base base;
+    std::atomic<bool> active{false};
+};
+
+// Deja pasar el audio igual y, de paso, lo analiza por bandas.
+static void TapProcess(ma_node* pNode, const float** ppIn, ma_uint32* pInCount,
+                       float** ppOut, ma_uint32* pOutCount)
+{
+    TapNode* tn = (TapNode*)pNode;
+    ma_uint32 frames = *pInCount < *pOutCount ? *pInCount : *pOutCount;
+    ma_uint32 ch = g_engCh;
+
+    memcpy(ppOut[0], ppIn[0], frames * ch * sizeof(float));
+    *pInCount = frames;
+    *pOutCount = frames;
+
+    if (!tn->active.load(std::memory_order_relaxed))
+        return;
+
+    static const int N = 2048;
+    static const float fr[kEqBands] =
+        {60, 100, 160, 250, 400, 630, 1000, 1600, 2500, 4000, 6300, 10000};
+    static float buf[N];
+    static float win[N];
+    static int pos = 0;
+    static bool winInit = false;
+
+    if (!winInit)
+    {
+        for (int i = 0; i < N; i++)
+            win[i] = 0.5f - 0.5f * cosf(6.2831853f * i / (N - 1));
+        winInit = true;
+    }
+
+    for (ma_uint32 i = 0; i < frames; i++)
+    {
+        float m = 0.0f;
+        for (ma_uint32 c = 0; c < ch; c++)
+            m += ppIn[0][i * ch + c];
+
+        buf[pos] = (m / (float)ch) * win[pos];
+        pos++;
+
+        if (pos >= N)
+        {
+            pos = 0;
+
+            for (int b = 0; b < kEqBands; b++)
+            {
+                float k = 2.0f * cosf(6.2831853f * fr[b] / g_engSr);
+                float s1 = 0.0f, s2 = 0.0f;
+
+                for (int n = 0; n < N; n++)
+                {
+                    float s0 = buf[n] + k * s1 - s2;
+                    s2 = s1;
+                    s1 = s0;
+                }
+
+                float mag = sqrtf(s1 * s1 + s2 * s2 - k * s1 * s2);
+                float amp = 4.0f * mag / (float)N;
+                float db = 20.0f * log10f(amp + 1e-7f);
+
+                float v = (db - kEqFloorDb) / (kEqTopDb - kEqFloorDb);
+                if (v < 0.0f) v = 0.0f;
+                if (v > 1.0f) v = 1.0f;
+
+                float old = g_eq[b].load();
+                g_eq[b].store(v > old ? v : old * 0.80f + v * 0.20f);
+            }
+        }
+    }
+}
+
+static ma_node_vtable g_tapVtable = { TapProcess, NULL, 1, 1, 0 };
+// ============================================================
+
 // Un Track representa el reproductor independiente de un vehículo.
 struct Track
 {
     void* veh = nullptr;
     ma_sound snd;
+    TapNode tap;
+    bool tapInit = false;
     bool loaded = false;
     bool paused = true;
     bool autoPaused = false; // pausado por el menú/mapa, no por el usuario
@@ -147,6 +236,9 @@ static void PlayerThread()
 
     Log("Audio iniciado.");
 
+    g_engCh = ma_engine_get_channels(&engine);
+    g_engSr = (float)ma_engine_get_sample_rate(&engine);
+
     std::vector<std::string> songs =
         ListSongs(std::string(kBaseDir) + "/Music");
 
@@ -178,6 +270,12 @@ static void PlayerThread()
                     {
                         ma_sound_stop(&t->snd);
                         ma_sound_uninit(&t->snd);
+                    }
+
+                    if (t->tapInit)
+                    {
+                        ma_node_uninit(&t->tap.base, NULL);
+                        t->tapInit = false;
                     }
 
                     if (t == g_active) g_active = nullptr;
@@ -261,6 +359,25 @@ static void PlayerThread()
                     t->goPrev = false;
                     t->cur = idx;
 
+                    // Nodo del ecualizador (se crea una sola vez por carro).
+                    if (!t->tapInit)
+                    {
+                        ma_uint32 ch = g_engCh;
+                        ma_node_config nc = ma_node_config_init();
+                        nc.vtable = &g_tapVtable;
+                        nc.pInputChannels = &ch;
+                        nc.pOutputChannels = &ch;
+
+                        if (ma_node_init(ma_engine_get_node_graph(&engine),
+                                         &nc, NULL, &t->tap.base) == MA_SUCCESS)
+                        {
+                            ma_node_attach_output_bus(
+                                &t->tap.base, 0,
+                                ma_engine_get_endpoint(&engine), 0);
+                            t->tapInit = true;
+                        }
+                    }
+
                     if (ma_sound_init_from_file(
                             &engine,
                             songs[idx].c_str(),
@@ -278,11 +395,20 @@ static void PlayerThread()
                         t->pausedCursor = 0;
                         Log("Canción cargada: " + songs[idx]);
 
+                        // El sonido pasa por el nodo del ecualizador.
+                        if (t->tapInit)
+                            ma_node_attach_output_bus(&t->snd, 0,
+                                                      &t->tap.base, 0);
+
                         // Los Tracks nuevos comienzan pausados.
                         if (!t->paused)
                             ma_sound_start(&t->snd);
                     }
                 }
+
+                // Solo el carro activo alimenta las barras.
+                if (t->tapInit)
+                    t->tap.active.store(t == g_active);
 
                 if (t->loaded)
                 {
@@ -473,6 +599,6 @@ ON_MOD_LOAD()
     Events::userPauseEvent += OnUserPause;
     Events::userResumeEvent += OnUserResume;
 
-    Log("v0.9.2: sigue sonando al subir, apaga al explotar, pausa con menu/mapa.");
+    Log("v0.9.3: ecualizador real + nuevo diseno de radio.");
     std::thread(PlayerThread).detach();
 }
