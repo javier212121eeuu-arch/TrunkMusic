@@ -3,6 +3,7 @@
 
 #include <mod/amlmod.h>
 #include <mod/logger.h>
+#include <aml-psdk/game_sa/base/Timer.h>
 #include <mod/config.h>
 #include <cstdio>
 #include <cstring>
