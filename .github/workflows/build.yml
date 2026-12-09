@@ -10,14 +10,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Clonar aml-psdk
-        run: git clone --depth 1 https://github.com/AndroidModLoader/aml-psdk.git psdk/mod
+      - name: Clonar aml-psdk con submodulos
+        run: |
+          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/AndroidModLoader/aml-psdk.git psdk
+          find psdk -maxdepth 3 -not -path '*/.git*' | head -n 80
 
       - name: Localizar cabeceras
         run: |
-          ls psdk/mod
-          test -f psdk/mod/amlmod.h || { echo "No se encontro amlmod.h"; find psdk -name 'amlmod.h'; exit 1; }
-          echo "PSDK_INC=$GITHUB_WORKSPACE/psdk" >> "$GITHUB_ENV"
+          H=$(find psdk -name amlmod.h | head -n1)
+          test -n "$H" || { echo "No se encontro amlmod.h"; exit 1; }
+          D=$(dirname "$H")
+          if [ "$(basename "$D")" = "mod" ]; then
+            INC=$(dirname "$D")
+          else
+            mkdir -p "$GITHUB_WORKSPACE/inc"
+            ln -s "$GITHUB_WORKSPACE/$D" "$GITHUB_WORKSPACE/inc/mod"
+            INC="$GITHUB_WORKSPACE/inc"
+          fi
+          echo "PSDK_INC=$(cd "$INC" && pwd)" >> "$GITHUB_ENV"
 
       - name: Compilar (arm64-v8a)
         run: |
