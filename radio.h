@@ -4,6 +4,7 @@
 #include <aml-psdk/game_sa/engine/RsGlobal.h>
 #include <aml-psdk/gta_base/Rect.h>
 #include <aml-psdk/gta_base/RGBA.h>
+#include <aml-psdk/game_sa/engine/Font.h>
 
 enum
 {
@@ -197,6 +198,31 @@ static void VGrad(const Box& b, CRGBA a, CRGBA z, int steps = 12)
     }
 }
 
+// Ajusta estos numeros si el texto se ve muy grande o muy chico.
+static const float kTitleScale = 0.45f;
+static const float kSmallScale = 0.34f;
+static const int kTitleMaxChars = 24;
+static const int kArtistMaxChars = 30;
+
+static void DrawText(float x, float y, float sx, float sy,
+                     const CRGBA& c, const char* s)
+{
+    CFont::SetBackground(false, false);
+    CFont::SetProportional(true);
+    CFont::SetWrapx(100000.0f);
+    CFont::SetOrientation(1); // alineado a la izquierda
+    CFont::SetFontStyle(1);
+    CFont::SetScale(sx, sy);
+    CFont::SetColor(c);
+    CFont::PrintString(x, y, s);
+}
+
+static std::string Cut(const std::string& s, int maxc)
+{
+    if ((int)s.size() <= maxc) return s;
+    return s.substr(0, maxc - 3) + "...";
+}
+
 static void Wedge(float cx, float cy, float s, int dir, const CRGBA& c)
 {
     for (int j = 0; j < 5; j++)
@@ -341,11 +367,50 @@ static void OnDraw()
         DrawIcon(i, g_btn[i], fl ? white : accent);
     }
 
-    // Barra de volumen.
+    // Barra de progreso de la cancion.
+    float posS = g_posSec.load();
+    float lenS = g_lenSec.load();
+    float prog = (lenS > 0.5f) ? posS / lenS : 0.0f;
+    if (prog < 0.0f) prog = 0.0f;
+    if (prog > 1.0f) prog = 1.0f;
+
     FillBox(g_volBar, CRGBA(25, 45, 80, 255));
     FillBox(g_volBar.l, g_volBar.t,
-            g_volBar.l + (g_volBar.r - g_volBar.l) * frac,
+            g_volBar.l + (g_volBar.r - g_volBar.l) * prog,
             g_volBar.b, accent);
+
+    // Texto: titulo, artista y tiempo.
+    std::string title, artist;
+    {
+        std::lock_guard<std::mutex> il(g_infoMtx);
+        title = g_infoTitle;
+        artist = g_infoArtist;
+    }
+
+    if (title.empty())
+        title = "TrunkMusic";
+
+    float unit = ((float)RsGlobal.maximumHeight / 448.0f) * g_panelScale;
+    float tx = scr.l + pw * 0.012f;
+
+    DrawText(tx, py + ph * 0.14f, kTitleScale * unit * 0.62f,
+             kTitleScale * unit, white, Cut(title, kTitleMaxChars).c_str());
+
+    if (!artist.empty())
+        DrawText(tx, py + ph * 0.31f, kSmallScale * unit * 0.62f,
+                 kSmallScale * unit, CRGBA(150, 190, 255, 255),
+                 Cut(artist, kArtistMaxChars).c_str());
+
+    char tb[48];
+    int ps = (int)posS, ls = (int)lenS;
+    if (ls > 0)
+        snprintf(tb, sizeof(tb), "%02d:%02d / %02d:%02d",
+                 ps / 60, ps % 60, ls / 60, ls % 60);
+    else
+        snprintf(tb, sizeof(tb), "%02d:%02d", ps / 60, ps % 60);
+
+    DrawText(tx, py + ph * 0.43f, kSmallScale * unit * 0.62f,
+             kSmallScale * unit, accent, tb);
 
     // Ecualizador real (derecha).
     float ex = px + pw * 0.83f;
