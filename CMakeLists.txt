@@ -31,7 +31,7 @@ list(FILTER PSDK_SRC EXCLUDE REGEX "TestBuild\\.cpp$")
 target_sources(TrunkMusic PRIVATE ${PSDK_SRC})
 target_include_directories(TrunkMusic PRIVATE "${PSDK_DIR}")
 
-# Temporal: lista donde define el SDK las funciones de dibujo y toque
-execute_process(COMMAND grep -rnE -m 2 "CFont|CSprite2d|CWidget|Touch|DrawRect" "${PSDK_DIR}/aml-psdk/game_sa"
+# Temporal: eventos, dibujo de rectangulos y texto del SDK
+execute_process(COMMAND grep -nE "EVENT_SYM|DrawRect|PrintString|SetFontStyle|SetScale|SetColor|SetOrientation" "${PSDK_DIR}/aml-psdk/game_sa/Events.h" "${PSDK_DIR}/aml-psdk/game_sa/engine/Sprite2d.h" "${PSDK_DIR}/aml-psdk/game_sa/engine/Font.h"
   OUTPUT_VARIABLE PSDK_FIND)
 message(STATUS "PSDK_FIND:\n${PSDK_FIND}")
