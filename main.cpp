@@ -5,23 +5,22 @@
 
 MYMODCFG(net.trunkmusic.vehiclecontrol, Trunk Music & Vehicle Control, 0.1.4, Javi)
 
+static void WriteTo(const char* path, const char* msg)
+{
+    FILE* f = fopen(path, "a");
+    if (f)
+    {
+        fprintf(f, "%s [%s]\n", msg, path);
+        fclose(f);
+    }
+}
+
 static void WriteProof(const char* msg)
 {
-    const char* paths[] = {
-        "/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa/TrunkMusic.log",
-        "/storage/emulated/0/Android/data/com.rockstargames.gtasa/TrunkMusic.log",
-        "/storage/emulated/0/Android/data/com.rockstargames.gtasa/files/TrunkMusic.log",
-        "/sdcard/Android/data/com.rockstargames.gtasa/TrunkMusic.log"
-    }
-    for (const char* p : paths)
-    {
-        FILE* f = fopen(p, "a");
-        if (f)
-        {
-            fprintf(f, "%s [%s]\n", msg, p);
-            fclose(f);
-        }
-    }
+    WriteTo("/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa/TrunkMusic.log", msg);
+    WriteTo("/storage/emulated/0/Android/data/com.rockstargames.gtasa/TrunkMusic.log", msg);
+    WriteTo("/storage/emulated/0/Android/data/com.rockstargames.gtasa/files/TrunkMusic.log", msg);
+    WriteTo("/sdcard/Android/data/com.rockstargames.gtasa/TrunkMusic.log", msg);
 }
 
 __attribute__((constructor)) static void TrunkMusicLoaded()
