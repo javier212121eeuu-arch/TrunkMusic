@@ -234,6 +234,12 @@ static void DrawIcon(int i, const Box& b, const CRGBA& w)
     }
 }
 
+// La radio solo existe mientras estás dentro de un carro vivo.
+static bool RadioVisible()
+{
+    return g_inVeh.load() && g_showRadio.load();
+}
+
 static void OnDraw()
 {
     static bool sizeLogged = false;
@@ -249,7 +255,7 @@ static void OnDraw()
         Log(b);
     }
 
-    if (!g_inVeh.load())
+    if (!RadioVisible())
         return;
 
     Layout();
@@ -266,10 +272,12 @@ static void OnDraw()
 
     FillBox(g_panel, bg);
 
-    // Zona superior visible para mover el panel.
+    // Asa para mover el panel: más grande y más visible.
+    // Se puede arrastrar desde cualquier zona libre, no solo desde aquí.
     float cx = (g_panel.l + g_panel.r) * 0.5f;
-    FillBox(cx - 16.0f, g_panel.t + 3.0f,
-            cx + 16.0f, g_panel.t + 5.0f, grip);
+    float gw = (g_panel.r - g_panel.l) * 0.10f;
+    FillBox(cx - gw, g_panel.t + 6.0f,
+            cx + gw, g_panel.t + 11.0f, grip);
 
     for (int i = 0; i < BTN_COUNT; i++)
     {
@@ -316,8 +324,14 @@ static void OnTouch(int actionType, int trackNum, int x, int y)
         Log(b);
     }
 
-    if (!g_inVeh.load())
+    // Si la radio se oculta (bajaste o explotó el carro), cancelar cualquier gesto.
+    if (!RadioVisible())
+    {
+        g_dragging = false;
+        g_resizing = false;
+        g_touchId = -1;
         return;
+    }
 
     float fx = (float)x;
     float fy = (float)y;
@@ -398,24 +412,8 @@ static void OnTouch(int actionType, int trackNum, int x, int y)
         return;
     }
 
-    // Franja superior: mover el panel.
-    // Se deja separada de los botones para evitar pulsaciones accidentales.
-    if (fy <= g_panel.t + ph * 0.09f)
-    {
-        g_dragging = true;
-        g_resizing = false;
-        g_touchId = trackNum;
-
-        g_touchStartX = fx;
-        g_touchStartY = fy;
-        g_startPanelX = g_panelX;
-        g_startPanelY = g_panelY;
-        return;
-    }
-
+    // Botones: tocar uno ejecuta su acción.
     long long now = NowMs();
-    if (now - g_lastPress < 250)
-        return;
 
     for (int i = 0; i < BTN_COUNT; i++)
     {
@@ -424,6 +422,9 @@ static void OnTouch(int actionType, int trackNum, int x, int y)
         if (fx >= bx.l && fx <= bx.r &&
             fy >= bx.t && fy <= bx.b)
         {
+            if (now - g_lastPress < 250)
+                return;
+
             g_lastPress = now;
             g_flashBtn = i;
             g_flashUntil = now + 150;
@@ -452,4 +453,15 @@ static void OnTouch(int actionType, int trackNum, int x, int y)
             return;
         }
     }
+
+    // Cualquier otra zona del panel (franja superior, espacios entre botones,
+    // barra de volumen, parte de abajo): mover el panel.
+    g_dragging = true;
+    g_resizing = false;
+    g_touchId = trackNum;
+
+    g_touchStartX = fx;
+    g_touchStartY = fy;
+    g_startPanelX = g_panelX;
+    g_startPanelY = g_panelY;
 }
