@@ -25,7 +25,7 @@
 #include <dirent.h>
 #include <strings.h>
 
-MYMODCFG(net.trunkmusic.vehiclecontrol, Trunk Music & Vehicle Control, 0.9.1, Javi)
+MYMODCFG(net.trunkmusic.vehiclecontrol, Trunk Music & Vehicle Control, 0.9.2, Javi)
 
 static const char* kBaseDir =
     "/storage/emulated/0/Android_unprotected/data/com.rockstargames.gtasa";
@@ -35,6 +35,16 @@ static std::atomic<float> g_userVol{1.0f};
 static std::atomic<int> g_cmd{0}; // 1=siguiente, 2=anterior, 3=pausa/play
 static std::atomic<bool> g_paused{false};
 static std::atomic<bool> g_inVeh{false};
+
+// true cuando el juego está en pausa (menú o mapa).
+static std::atomic<bool> g_gamePaused{false};
+
+// true cuando la radio debe dibujarse y aceptar toques.
+static std::atomic<bool> g_showRadio{false};
+
+// false: la radio queda visible al bajarte mientras el carro siga vivo.
+// true: la radio solo se ve cuando estás dentro del carro.
+static const bool kHideRadioOnFoot = false;
 
 static const float kUserVolMax = 1.5f;
 static const float kUserVolStep = 0.1f;
@@ -80,6 +90,7 @@ struct Track
     ma_sound snd;
     bool loaded = false;
     bool paused = true;
+    bool autoPaused = false; // pausado por el menú/mapa, no por el usuario
     bool dead = false;
     bool goPrev = false;
     int cur = -1;
@@ -155,6 +166,7 @@ static void PlayerThread()
         {
             std::lock_guard<std::mutex> lk(g_mtx);
             int cmd = g_cmd.exchange(0);
+            bool gamePaused = g_gamePaused.load();
 
             for (auto it = g_tracks.begin(); it != g_tracks.end();)
             {
@@ -163,7 +175,10 @@ static void PlayerThread()
                 if (t->dead)
                 {
                     if (t->loaded)
+                    {
+                        ma_sound_stop(&t->snd);
                         ma_sound_uninit(&t->snd);
+                    }
 
                     if (t == g_active) g_active = nullptr;
                     if (t == g_lastActive) g_lastActive = nullptr;
@@ -172,6 +187,25 @@ static void PlayerThread()
                     it = g_tracks.erase(it);
                     Log("Reproductor eliminado: vehículo destruido.");
                     continue;
+                }
+
+                // Menú o mapa abierto: se pausa donde está y no se toca nada más.
+                if (gamePaused)
+                {
+                    if (t->loaded && !t->paused)
+                    {
+                        PauseTrack(t);
+                        t->autoPaused = true;
+                    }
+                    ++it;
+                    continue;
+                }
+
+                // Se cerró el menú o mapa: continúa desde el mismo punto.
+                if (t->autoPaused)
+                {
+                    t->autoPaused = false;
+                    ResumeTrack(t);
                 }
 
                 bool skip = false;
@@ -279,6 +313,24 @@ DECL_HOOKv(CTimer__Update)
 
     std::lock_guard<std::mutex> lk(g_mtx);
 
+    // Si CUALQUIER carro con reproductor explota (estés dentro o no),
+    // se marca para que el hilo de audio apague su música.
+    for (Track* x : g_tracks)
+    {
+        if (x->dead || !x->veh) continue;
+
+        CVehicle* v = (CVehicle*)x->veh;
+        if (v->m_fHealth <= 0.0f)
+        {
+            x->dead = true;
+            Log("Vehículo destruido: música apagada.");
+        }
+    }
+
+    // Un carro destruido no vuelve a crear reproductor.
+    if (veh && veh->m_fHealth <= 0.0f)
+        veh = nullptr;
+
     if (veh)
     {
         CPlaceable* plc = reinterpret_cast<CPlaceable*>(veh);
@@ -298,24 +350,21 @@ DECL_HOOKv(CTimer__Update)
 
         if (!t)
         {
+            // Solo los carros nuevos empiezan en pausa.
             t = new Track();
             t->veh = (void*)veh;
             g_tracks.push_back(t);
             Log("Nuevo vehículo: reproductor creado en pausa.");
         }
 
-        // Cada entrada a un vehículo selecciona su reproductor y lo pausa.
+        // Al subirte NO se pausa: si ya sonaba, sigue sonando.
         bool enteringThisVehicle = (g_active != t);
 
         if (enteringThisVehicle)
         {
-            PauseTrack(t);
-            t->paused = true;
-            t->pausedCursor = t->loaded ? t->pausedCursor : 0;
-
             // Los botones empiezan desde el volumen de ESTE carro.
             g_userVol.store(t->userVol);
-            Log("Entrada/cambio de vehículo: reproductor pausado.");
+            Log("Entrada/cambio de vehículo.");
         }
 
         // Los botones - y + solo modifican el volumen del carro activo.
@@ -330,28 +379,26 @@ DECL_HOOKv(CTimer__Update)
         g_active = t;
         g_lastActive = t;
 
-        // Si explota mientras el jugador sigue dentro, se elimina su reproductor.
-        if (veh->m_fHealth <= 0.0f)
-            t->dead = true;
-
         if (!g_inVeh.exchange(true))
             Log("SUBISTE al vehículo.");
     }
     else
     {
-        // Comprobación del último vehículo al salir.
-        if (g_inVeh.load() && g_lastActive)
-        {
-            CVehicle* lastVehicle = (CVehicle*)g_lastActive->veh;
-            if (lastVehicle && lastVehicle->m_fHealth <= 0.0f)
-                g_lastActive->dead = true;
-        }
-
         g_active = nullptr;
 
         if (g_inVeh.exchange(false))
             Log("BAJASTE del vehículo.");
     }
+
+    // La radio solo se muestra si hay un carro vivo con música.
+    bool show = false;
+
+    if (g_active && !g_active->dead)
+        show = true;
+    else if (!kHideRadioOnFoot && g_lastActive && !g_lastActive->dead)
+        show = true;
+
+    g_showRadio.store(show);
 
     CPlaceable* cam = reinterpret_cast<CPlaceable*>(&TheCamera);
     CVector right = cam->GetRight();
@@ -398,6 +445,19 @@ DECL_HOOKv(CTimer__Update)
     }
 }
 
+// Menú de pausa o mapa abierto / cerrado.
+static void OnUserPause()
+{
+    g_gamePaused.store(true);
+    Log("Juego en pausa: música pausada.");
+}
+
+static void OnUserResume()
+{
+    g_gamePaused.store(false);
+    Log("Juego reanudado: música continúa.");
+}
+
 // Panel flotante.
 #include "radio.h"
 
@@ -410,7 +470,9 @@ ON_MOD_LOAD()
     HOOK(CTimer__Update, CTimer::Update);
     Events::drawHudEvent += OnDraw;
     Events::touchScreenEvent += OnTouch;
+    Events::userPauseEvent += OnUserPause;
+    Events::userResumeEvent += OnUserResume;
 
-    Log("v0.9.1: volumen independiente por carro.");
+    Log("v0.9.2: sigue sonando al subir, apaga al explotar, pausa con menu/mapa.");
     std::thread(PlayerThread).detach();
 }
