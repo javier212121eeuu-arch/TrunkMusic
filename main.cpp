@@ -454,9 +454,9 @@ static void PlayerThread()
                     }
                 }
 
-                // Solo el carro activo alimenta las barras.
+                // El carro activo (o el último, si estás a pie) alimenta las barras.
                 if (t->tapInit)
-                    t->tap.active.store(t == g_active);
+                    t->tap.active.store(t == (g_active ? g_active : g_lastActive));
 
                 if (t->loaded)
                 {
@@ -516,9 +516,14 @@ static void PlayerThread()
     }
 }
 
+// Definida en speaker.h (parlante que late con el bajo).
+static void SpeakerTick();
+
 DECL_HOOKv(CTimer__Update)
 {
     CTimer__Update();
+
+    SpeakerTick();
 
     if (++g_frame % 2 != 0)
         return;
@@ -675,6 +680,9 @@ static void OnUserResume()
 
 // Panel flotante.
 #include "radio.h"
+
+// Parlante que late con el bajo.
+#include "speaker.h"
 
 ON_MOD_LOAD()
 {
