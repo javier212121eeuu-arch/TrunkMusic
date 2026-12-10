@@ -24,7 +24,8 @@ static FnSpkReq    s_spkReq = nullptr;
 static FnSpkLoad   s_spkLoad = nullptr;
 static FnSpkCreate s_spkCreate = nullptr;
 static FnSpkAdd    s_spkAdd = nullptr;
-static FnSpkRW     s_spkRW = nullptr;
+static FnSpkRW     s_spkRWMat = nullptr;    // copia la matriz al modelo 3D
+static FnSpkRW     s_spkRWFrame = nullptr;  // avisa al render que cambio
 
 static void*  g_spk = nullptr;
 static bool   g_spkTried = false;
@@ -36,6 +37,12 @@ static float  g_spkBass = 0.0f;
 static float* SpkMat(void* e)
 {
     return *(float**)((char*)e + sizeof(void*) + 16);
+}
+
+static void SpkUpdate(void* e)
+{
+    s_spkRWMat(e);
+    s_spkRWFrame(e);
 }
 
 // CMatrix: right en [0..2], adelante en [4..6], arriba en [8..10], posicion en [12..14]
@@ -76,19 +83,20 @@ static void SpeakerTick()
         g_spkTried = true;
 
         // VERIFICAR estos simbolos en tu libGTASA.so 2.10.
-        s_spkReq    = (FnSpkReq)FindGameSym("_ZN10CStreaming12RequestModelEii", "CStreaming_RequestModel");
-        s_spkLoad   = (FnSpkLoad)FindGameSym("_ZN10CStreaming22LoadAllRequestedModelsEb", "CStreaming_LoadAllRequestedModels");
-        s_spkCreate = (FnSpkCreate)FindGameSym("_ZN7CObject6CreateEib", "CObject_Create");
-        s_spkAdd    = (FnSpkAdd)FindGameSym("_ZN6CWorld3AddEP7CEntity", "CWorld_Add");
-        s_spkRW     = (FnSpkRW)FindGameSym("_ZN7CEntity8UpdateRWEv", "CEntity_UpdateRW");
+        s_spkReq     = (FnSpkReq)FindGameSym("_ZN10CStreaming12RequestModelEii", "CStreaming_RequestModel");
+        s_spkLoad    = (FnSpkLoad)FindGameSym("_ZN10CStreaming22LoadAllRequestedModelsEb", "CStreaming_LoadAllRequestedModels");
+        s_spkCreate  = (FnSpkCreate)FindGameSym("_ZN7CObject6CreateEib", "CObject_Create");
+        s_spkAdd     = (FnSpkAdd)FindGameSym("_ZN6CWorld3AddEP7CEntity", "CWorld_Add");
+        s_spkRWMat   = (FnSpkRW)FindGameSym("_ZN7CEntity14UpdateRwMatrixEv", "CEntity_UpdateRwMatrix");
+        s_spkRWFrame = (FnSpkRW)FindGameSym("_ZN7CEntity13UpdateRwFrameEv", "CEntity_UpdateRwFrame");
 
-        char b[160];
-        snprintf(b, sizeof(b), "SPK: simbolos req=%d load=%d create=%d add=%d rw=%d",
+        char b[180];
+        snprintf(b, sizeof(b), "SPK: simbolos req=%d load=%d create=%d add=%d rwmat=%d rwframe=%d",
                  s_spkReq ? 1 : 0, s_spkLoad ? 1 : 0, s_spkCreate ? 1 : 0,
-                 s_spkAdd ? 1 : 0, s_spkRW ? 1 : 0);
+                 s_spkAdd ? 1 : 0, s_spkRWMat ? 1 : 0, s_spkRWFrame ? 1 : 0);
         Log(b);
 
-        if (!s_spkReq || !s_spkLoad || !s_spkCreate || !s_spkAdd || !s_spkRW)
+        if (!s_spkReq || !s_spkLoad || !s_spkCreate || !s_spkAdd || !s_spkRWMat || !s_spkRWFrame)
         {
             Log("SPK: faltan funciones del juego, no se crea el parlante.");
             return;
@@ -107,7 +115,12 @@ static void SpeakerTick()
         }
 
         s_spkAdd(g_spk);
-        Log("SPK: parlante creado.");
+
+        // m_pRwObject va justo despues del puntero a la matriz. VERIFICAR.
+        void* rw = *(void**)((char*)g_spk + 2 * sizeof(void*) + 16);
+        snprintf(b, sizeof(b), "SPK: parlante creado. modelo3d=%d matriz=%d",
+                 rw ? 1 : 0, SpkMat(g_spk) ? 1 : 0);
+        Log(b);
     }
 
     if (!g_spk || g_spkNoMat)
@@ -127,7 +140,7 @@ static void SpeakerTick()
     if (!cm)
     {
         sm[14] = -100.0f;
-        s_spkRW(g_spk);
+        SpkUpdate(g_spk);
         return;
     }
 
@@ -145,5 +158,5 @@ static void SpeakerTick()
     sm[13] = cm[13] - cm[5] * kSpkBack + cm[9] * kSpkUp;
     sm[14] = cm[14] - cm[6] * kSpkBack + cm[10] * kSpkUp;
 
-    s_spkRW(g_spk);
+    SpkUpdate(g_spk);
 }
