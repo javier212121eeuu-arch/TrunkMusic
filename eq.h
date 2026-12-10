@@ -7,7 +7,7 @@
 // ---------------- DATOS ----------------
 static std::atomic<float> g_tone[3];          // dB: bajo, medio, agudo
 static const float kToneMax = 12.0f;          // de -12 a +12
-static const float kExtraGain = 1.15f;        // 15% mas fuerte
+static const float kExtraGain = 1.35f;        // 35% mas fuerte
 static bool g_eqOpen = false;
 static int  g_eqDrag = -1;                    // barra que se esta moviendo
 static int  g_eqFinger = -1;
