@@ -10,12 +10,13 @@
 static const int   kSpkModel   = 2006;   // cr_safe_dial (tu parlante)
 static const float kSpkBassMin = 0.25f;  // abajo de este nivel de bajo no late
 static const int   kSpkBands   = 3;      // bandas de g_eq usadas como "bajo"
+static const float kSpkReAdd   = 6.0f;   // metros que se mueve antes de re-registrarlo en el mundo
 // -----------------------------------------------
 
 // Valores ajustables (se leen de TrunkMusicSpeaker.cfg)
 static float g_cfgSide   = 0.0f;   // lado: + derecha, - izquierda (metros)
-static float g_cfgBack   = 1.0f;   // atras: metros detras del centro del carro
-static float g_cfgUp     = 0.40f;  // altura: metros hacia arriba
+static float g_cfgBack   = 1.8f;   // atras: metros detras del centro del carro
+static float g_cfgUp     = 0.60f;  // altura: metros hacia arriba
 static float g_cfgSize   = 1.0f;   // tamano: 1.0 = normal, 2.0 = el doble
 static float g_cfgPulse  = 0.12f;  // latido: cuanto se infla con el bajo
 static int   g_cfgTimer  = 0;
@@ -30,6 +31,7 @@ static FnSpkReq    s_spkReq = nullptr;
 static FnSpkLoad   s_spkLoad = nullptr;
 static FnSpkCreate s_spkCreate = nullptr;
 static FnSpkAdd    s_spkAdd = nullptr;
+static FnSpkAdd    s_spkRemove = nullptr;    // saca el objeto del mundo (para re-registrarlo)
 static FnSpkRW     s_spkRWMat = nullptr;     // copia la matriz al modelo 3D (opcional)
 static FnSpkRW     s_spkRWFrame = nullptr;   // avisa al render que cambio
 static FnSpkRW     s_spkCreateRw = nullptr;  // crea el modelo 3D del objeto
@@ -43,6 +45,9 @@ static int    g_spkLogCnt = 0;
 static int    g_spkRwWait = 0;
 static int    g_spkRwTries = 0;
 static bool   g_spkRwOk = false;
+static bool   g_spkInWorld = false;
+static float  g_spkAddX = 0.0f, g_spkAddY = 0.0f, g_spkAddZ = 0.0f;
+static int    g_spkReAddCnt = 0;
 
 // ---------------- ARCHIVO DE AJUSTES ----------------
 static void SpkWriteDefaultCfg(const char* path)
@@ -141,6 +146,43 @@ static void SpkUpdate(void* e)
     if (s_spkRWFrame) s_spkRWFrame(e);
 }
 
+// El juego solo dibuja los objetos que estan registrados en el "sector" del mapa donde
+// estan. Hay que registrarlo YA en su posicion final y volver a hacerlo si se aleja.
+static void SpkSyncWorld(float x, float y, float z)
+{
+    if (!g_spk || !s_spkAdd) return;
+
+    if (!g_spkInWorld)
+    {
+        s_spkAdd(g_spk);
+        g_spkInWorld = true;
+        g_spkAddX = x; g_spkAddY = y; g_spkAddZ = z;
+
+        char b[120];
+        snprintf(b, sizeof(b), "SPK: registrado en el mundo en %.1f,%.1f,%.1f", x, y, z);
+        Log(b);
+        return;
+    }
+
+    float dx = x - g_spkAddX, dy = y - g_spkAddY, dz = z - g_spkAddZ;
+    if (dx * dx + dy * dy + dz * dz < kSpkReAdd * kSpkReAdd) return;
+
+    if (s_spkRemove) s_spkRemove(g_spk);
+    s_spkAdd(g_spk);
+    g_spkAddX = x; g_spkAddY = y; g_spkAddZ = z;
+
+    // Si el modelo 3D se perdio al sacarlo, que se vuelva a pedir.
+    if (!SpkRwObj(g_spk))
+    {
+        g_spkRwOk = false;
+        g_spkRwTries = 0;
+        g_spkRwWait = 30;
+    }
+
+    if (++g_spkReAddCnt <= 3)
+        Log("SPK: re-registrado en el mundo (el carro se movio).");
+}
+
 // Si el objeto no tiene modelo 3D, pide al juego que lo cree (se reintenta unas veces).
 static void SpkEnsureRw()
 {
@@ -222,7 +264,7 @@ static void SpeakerTick()
     // Sube rapido, baja lento: se siente el golpe del bajo.
     g_spkBass += (target > g_spkBass ? 0.6f : 0.15f) * (target - g_spkBass);
 
-    // ---- 2) Crear el parlante una sola vez ----
+    // ---- 2) Crear el parlante una sola vez (aun sin registrarlo en el mundo) ----
     if (!g_spk && veh && !g_spkTried)
     {
         g_spkTried = true;
@@ -231,6 +273,7 @@ static void SpeakerTick()
         s_spkLoad    = (FnSpkLoad)FindGameSym("_ZN10CStreaming22LoadAllRequestedModelsEb", "CStreaming_LoadAllRequestedModels");
         s_spkCreate  = (FnSpkCreate)FindGameSym("_ZN7CObject6CreateEib", "CObject_Create");
         s_spkAdd     = (FnSpkAdd)FindGameSym("_ZN6CWorld3AddEP7CEntity", "CWorld_Add");
+        s_spkRemove  = (FnSpkAdd)FindGameSym("_ZN6CWorld6RemoveEP7CEntity", "CWorld_Remove");
 
         s_spkRWMat = (FnSpkRW)FindGameSym("_ZN7CEntity8UpdateRWEv", "CEntity_UpdateRW");
         if (!s_spkRWMat)
@@ -239,11 +282,11 @@ static void SpeakerTick()
         s_spkRWFrame  = (FnSpkRW)FindGameSym("_ZN7CEntity13UpdateRwFrameEv", "CEntity_UpdateRwFrame");
         s_spkCreateRw = (FnSpkRW)FindGameSym("_ZN7CEntity14CreateRwObjectEv", "CEntity_CreateRwObject");
 
-        char b[200];
-        snprintf(b, sizeof(b), "SPK: simbolos req=%d load=%d create=%d add=%d rwmat=%d rwframe=%d createrw=%d",
+        char b[220];
+        snprintf(b, sizeof(b), "SPK: simbolos req=%d load=%d create=%d add=%d remove=%d rwmat=%d rwframe=%d createrw=%d",
                  s_spkReq ? 1 : 0, s_spkLoad ? 1 : 0, s_spkCreate ? 1 : 0,
-                 s_spkAdd ? 1 : 0, s_spkRWMat ? 1 : 0, s_spkRWFrame ? 1 : 0,
-                 s_spkCreateRw ? 1 : 0);
+                 s_spkAdd ? 1 : 0, s_spkRemove ? 1 : 0, s_spkRWMat ? 1 : 0,
+                 s_spkRWFrame ? 1 : 0, s_spkCreateRw ? 1 : 0);
         Log(b);
 
         if (!s_spkReq || !s_spkLoad || !s_spkCreate || !s_spkAdd)
@@ -263,8 +306,6 @@ static void SpeakerTick()
             return;
         }
 
-        s_spkAdd(g_spk);
-
         snprintf(b, sizeof(b), "SPK: parlante creado. modelo3d=%d matriz=%d",
                  SpkRwObj(g_spk) ? 1 : 0, SpkMat(g_spk) ? 1 : 0);
         Log(b);
@@ -272,9 +313,6 @@ static void SpeakerTick()
 
     if (!g_spk || g_spkNoMat)
         return;
-
-    // ---- 2b) Asegurar que tenga modelo 3D ----
-    SpkEnsureRw();
 
     float* sm = SpkMat(g_spk);
     if (!sm)
@@ -308,6 +346,12 @@ static void SpeakerTick()
     sm[12] = cm[12] + cm[0] * g_cfgSide - cm[4] * g_cfgBack + cm[8] * g_cfgUp;
     sm[13] = cm[13] + cm[1] * g_cfgSide - cm[5] * g_cfgBack + cm[9] * g_cfgUp;
     sm[14] = cm[14] + cm[2] * g_cfgSide - cm[6] * g_cfgBack + cm[10] * g_cfgUp;
+
+    // Registrarlo en el mundo YA en su sitio (y re-registrarlo si el carro se aleja).
+    SpkSyncWorld(sm[12], sm[13], sm[14]);
+
+    // ---- 4b) Asegurar que tenga modelo 3D ----
+    SpkEnsureRw();
 
     SpkUpdate(g_spk);
 
