@@ -681,8 +681,14 @@ static void OnUserResume()
 // Panel flotante.
 #include "radio.h"
 
+// Panel flotante.
+#include "radio.h"
+
 // Parlante que late con el bajo.
 #include "speaker.h"
+
+// Ecualizador y radio oculta a pie.
+#include "eq.h"
 
 ON_MOD_LOAD()
 {
@@ -691,11 +697,10 @@ ON_MOD_LOAD()
     LoadPanelSettings();
 
     HOOK(CTimer__Update, CTimer::Update);
-    Events::drawHudEvent += OnDraw;
-    Events::touchScreenEvent += OnTouch;
+    EqInstall(); // registra el dibujo y los toques
     Events::userPauseEvent += OnUserPause;
     Events::userResumeEvent += OnUserResume;
 
-    Log("v0.9.4: texto de cancion, tiempo y barra de progreso.");
+    Log("v0.10.0: ecualizador y radio oculta a pie.");
     std::thread(PlayerThread).detach();
 }
