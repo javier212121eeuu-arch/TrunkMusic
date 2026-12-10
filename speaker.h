@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 
 // ---------------- AJUSTES FIJOS ----------------
 static const int   kSpkModel   = 2006;   // cr_safe_dial (tu parlante)
@@ -98,10 +99,40 @@ static void* SpkRwObj(void* e)
     return *(void**)((char*)e + 2 * sizeof(void*) + 16);
 }
 
+// Copia la matriz del objeto directo al "frame" del modelo 3D (el juego no trae UpdateRW).
+// RwObject: parent (el frame) en offset 8. RwFrame: matriz "modelling" en offset 32.
+static bool g_spkFrameLogged = false;
+
+static void SpkWriteFrame(void* e)
+{
+    float* m = SpkMat(e);
+    char* obj = (char*)SpkRwObj(e);
+    if (!m || !obj) return;
+
+    char* frame = *(char**)(obj + 8);
+    if (!frame || (uintptr_t)frame < 0x10000) return;
+
+    float* rm = (float*)(frame + 32);
+    static const int idx[12] = {0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14};
+    for (int i = 0; i < 12; i++) rm[idx[i]] = m[idx[i]];
+
+    uint32_t* fl = (uint32_t*)(rm + 3);
+    *fl = (*fl & ~0x20003u) | 0x2u;   // matriz cambiada, no es identidad
+
+    if (!g_spkFrameLogged)
+    {
+        g_spkFrameLogged = true;
+        char b[120];
+        snprintf(b, sizeof(b), "SPK: escribiendo en frame %p (obj %p)", (void*)frame, (void*)obj);
+        Log(b);
+    }
+}
+
 static void SpkUpdate(void* e)
 {
     if (!SpkRwObj(e)) return;   // sin modelo 3D no hay nada que actualizar
     if (s_spkRWMat) s_spkRWMat(e);
+    else SpkWriteFrame(e);
     if (s_spkRWFrame) s_spkRWFrame(e);
 }
 
@@ -275,8 +306,9 @@ static void SpeakerTick()
     {
         g_spkLogCnt = 0;
         char b[140];
-        snprintf(b, sizeof(b), "SPK: bajo=%.2f pico=%.2f latido=%.2f modelo3d=%d",
-                 raw, g_spkPeak, g_spkBass, SpkRwObj(g_spk) ? 1 : 0);
+        snprintf(b, sizeof(b), "SPK: bajo=%.2f pico=%.2f latido=%.2f modelo3d=%d pos=%.1f,%.1f,%.1f carro=%.1f,%.1f,%.1f",
+                 raw, g_spkPeak, g_spkBass, SpkRwObj(g_spk) ? 1 : 0,
+                 sm[12], sm[13], sm[14], cm[12], cm[13], cm[14]);
         Log(b);
         g_spkPeak = 0.0f;
     }
