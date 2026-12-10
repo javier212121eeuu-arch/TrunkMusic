@@ -1,4 +1,5 @@
-// eq.h - Ecualizador de 3 barras bajo la radio, y radio oculta al bajar del carro.
+// eq.h - Ecualizador de 3 barras bajo la radio, boton de encendido con luz azul,
+// bajo fuerte, y radio oculta al bajar del carro.
 // Se incluye en main.cpp DESPUES de radio.h y speaker.h. No cambia radio.h.
 #pragma once
 
@@ -7,11 +8,31 @@
 // ---------------- DATOS ----------------
 static std::atomic<float> g_tone[3];          // dB: bajo, medio, agudo
 static const float kToneMax = 12.0f;          // de -12 a +12
-static const float kExtraGain = 1.35f;        // 35% mas fuerte
+static const float kExtraGain = 2.2f;         // volumen extra (1.35 era +35%)
+static const float kBassBoost = 8.0f;         // dB extra de bajo, siempre
 static bool g_eqOpen = false;
 static int  g_eqDrag = -1;                    // barra que se esta moviendo
 static int  g_eqFinger = -1;
 static Box  g_eqBox, g_eqToggle, g_eqPreset[3], g_eqTrack[3];
+
+// ---------------- BOTON DE ENCENDIDO Y LUZ ----------------
+// Posicion del boton en coordenadas de tu PNG (1080 x 280).
+// Para moverlo, cambia estos tres numeros.
+static const float kPwrX = 1003.0f;
+static const float kPwrY = 217.0f;
+static const float kPwrR = 15.0f;             // radio del boton
+
+static const long long kLongPressMs = 600;    // mantener para cambiar el efecto
+
+static const int   kLightCount = 4;
+static const char* kLightName[kLightCount] = { "RESPIRAR", "TITILAR", "CARGA", "BAJO" };
+
+static bool      g_radioOn = true;
+static int       g_lightFx = 0;
+static Box       g_pwrBox;
+static int       g_pwrFinger = -1;
+static long long g_pwrStart = 0;
+static long long g_labelUntil = 0;
 
 // ---------------- SONIDO ----------------
 struct ToneSlot
@@ -90,7 +111,8 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
     float boost = 0.0f;
     for (int f = 0; f < 3; f++)
     {
-        s->gain[f] += 0.3f * (g_tone[f].load() - s->gain[f]);
+        float tgt = g_tone[f].load() + (f == 0 ? kBassBoost : 0.0f);
+        s->gain[f] += 0.3f * (tgt - s->gain[f]);
         ToneCoefs(f, s->gain[f], c[f]);
         if (s->gain[f] > boost) boost = s->gain[f];
     }
@@ -144,6 +166,55 @@ static void EqLoad()
     fclose(f);
 }
 
+static void LightSave()
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/TrunkMusicLuz.cfg", kBaseDir);
+    FILE* f = fopen(path, "w");
+    if (!f) return;
+    fprintf(f, "%d\n", g_lightFx);
+    fclose(f);
+}
+
+static void LightLoad()
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/TrunkMusicLuz.cfg", kBaseDir);
+    FILE* f = fopen(path, "r");
+    if (!f) return;
+    int v = 0;
+    if (fscanf(f, "%d", &v) == 1 && v >= 0 && v < kLightCount)
+        g_lightFx = v;
+    fclose(f);
+}
+
+// ---------------- ENCENDIDO ----------------
+static void PowerToggle()
+{
+    g_radioOn = !g_radioOn;
+
+    // "Apagar" pausa la musica; "encender" la reanuda.
+    bool wantPaused = !g_radioOn;
+    if (g_paused.load() != wantPaused)
+        g_cmd = 3;
+
+    if (!g_radioOn)
+        g_eqOpen = false;
+
+    Log(g_radioOn ? "RADIO: encendida." : "RADIO: apagada.");
+}
+
+static void LightNext()
+{
+    g_lightFx = (g_lightFx + 1) % kLightCount;
+    g_labelUntil = NowMs() + 1500;
+    LightSave();
+
+    char b[80];
+    snprintf(b, sizeof(b), "LUZ: efecto %d (%s)", g_lightFx, kLightName[g_lightFx]);
+    Log(b);
+}
+
 // ---------------- PANTALLA ----------------
 static void EqLayout()
 {
@@ -159,6 +230,9 @@ static void EqLayout()
 
     // Boton EQ: sobre el boton azul de la radio (con zona de toque mas grande).
     g_eqToggle = SB(786.0f, 178.0f, 896.0f, 268.0f);
+
+    // Boton de encendido (zona de toque).
+    g_pwrBox = SB(kPwrX - 22.0f, kPwrY - 22.0f, kPwrX + 22.0f, kPwrY + 22.0f);
 
     for (int i = 0; i < 3; i++)
     {
@@ -180,6 +254,119 @@ static void EqText(float x, float cy, const char* s)
     float unit = ((float)RsGlobal.maximumHeight / 448.0f) * g_panelScale;
     DrawText(x, cy - 3.0f * unit, kSmallScale * unit * 0.62f, kSmallScale * unit,
              CRGBA(255, 255, 255, 255), s);
+}
+
+// Boton de encendido dibujado encima del circulo blanco de la imagen.
+static void DrawPowerButton()
+{
+    float sx = (g_panel.r - g_panel.l) / kSkinW;
+
+    float cx = g_panel.l + kPwrX * sx;
+    float cy = g_panel.t + kPwrY * ((g_panel.b - g_panel.t) / kSkinH);
+    float r = kPwrR * sx;
+
+    // Tapa el circulo blanco que viene pintado en la imagen.
+    FillCircle(cx, cy, r * 1.25f, CRGBA(10, 14, 24, 255));
+
+    CRGBA col = g_radioOn ? CRGBA(70, 175, 255, 255) : CRGBA(200, 50, 50, 255);
+
+    // Aro con hueco arriba.
+    for (int k = 0; k < 10; k++)
+    {
+        float ang = (130.0f + k * 31.0f) * 0.0174533f;
+        float px = cx + cosf(ang) * r * 0.80f;
+        float py = cy - sinf(ang) * r * 0.80f;
+        float dr = r * 0.13f;
+        if (dr < 1.6f) dr = 1.6f;
+        FillCircle(px, py, dr, col);
+    }
+
+    // Barrita vertical del simbolo de encendido.
+    float bw = r * 0.10f;
+    if (bw < 1.2f) bw = 1.2f;
+    FillBox(cx - bw, cy - r * 0.95f, cx + bw, cy - r * 0.10f, col);
+}
+
+// Nivel de brillo (0 a 1) para los efectos que no son "carga".
+static float LightLevel(float t)
+{
+    if (g_lightFx == 0)   // respirar: sube y baja lento
+        return 0.15f + 0.85f * (0.5f + 0.5f * sinf(t * 1.6f));
+
+    if (g_lightFx == 1)   // titilar: prende y apaga lento
+    {
+        float v = sinf(t * 2.6f) * 3.0f + 0.5f;
+        if (v < 0.0f) v = 0.0f;
+        if (v > 1.0f) v = 1.0f;
+        return 0.12f + 0.88f * v;
+    }
+
+    // bajo: brilla con el bajo de la musica
+    float s = 0.0f;
+    for (int i = 0; i < 3; i++) s += g_eq[i].load();
+    s = (s / 3.0f) * 1.2f;
+    if (s > 1.0f) s = 1.0f;
+    return 0.15f + 0.85f * s;
+}
+
+static void DrawLightFrame()
+{
+    float sx = (g_panel.r - g_panel.l) / kSkinW;
+    Box f = SB(5.0f, 5.0f, 1075.0f, 275.0f);
+
+    float th = 3.0f * sx;
+    if (th < 2.0f) th = 2.0f;
+
+    float t = (float)(NowMs() % 3600000LL) / 1000.0f;
+
+    if (g_lightFx != 2)
+    {
+        float lv = LightLevel(t);
+        uint8_t aCore = (uint8_t)(lv * 235.0f);
+        uint8_t aGlow = (uint8_t)(lv * 70.0f);
+
+        // Brillo suave (mas grueso) y nucleo (mas fino).
+        float gt = th * 2.4f;
+        FillBox(f.l, f.t, f.r, f.t + gt, CRGBA(40, 150, 255, aGlow));
+        FillBox(f.l, f.b - gt, f.r, f.b, CRGBA(40, 150, 255, aGlow));
+        FillBox(f.l, f.t, f.l + gt, f.b, CRGBA(40, 150, 255, aGlow));
+        FillBox(f.r - gt, f.t, f.r, f.b, CRGBA(40, 150, 255, aGlow));
+
+        FillBox(f.l, f.t, f.r, f.t + th, CRGBA(60, 170, 255, aCore));
+        FillBox(f.l, f.b - th, f.r, f.b, CRGBA(60, 170, 255, aCore));
+        FillBox(f.l, f.t, f.l + th, f.b, CRGBA(60, 170, 255, aCore));
+        FillBox(f.r - th, f.t, f.r, f.b, CRGBA(60, 170, 255, aCore));
+        return;
+    }
+
+    // Carga: marco tenue y una luz que lo recorre.
+    CRGBA dim(40, 150, 255, 40);
+    FillBox(f.l, f.t, f.r, f.t + th, dim);
+    FillBox(f.l, f.b - th, f.r, f.b, dim);
+    FillBox(f.l, f.t, f.l + th, f.b, dim);
+    FillBox(f.r - th, f.t, f.r, f.b, dim);
+
+    float w = f.r - f.l;
+    float h = f.b - f.t;
+    float P = 2.0f * (w + h);
+    float headS = fmodf(t * 0.40f, 1.0f) * P;
+    float len = P * 0.22f;
+    float st = th * 2.0f;
+
+    for (float d = 0.0f; d < len; d += st)
+    {
+        float s = headS - d;
+        if (s < 0.0f) s += P;
+
+        float x, y;
+        if (s < w)               { x = f.l + s;                 y = f.t; }
+        else if (s < w + h)      { x = f.r;                     y = f.t + (s - w); }
+        else if (s < 2 * w + h)  { x = f.r - (s - w - h);       y = f.b; }
+        else                     { x = f.l;                     y = f.b - (s - 2 * w - h); }
+
+        float a = 1.0f - d / len;
+        FillBox(x - th, y - th, x + th, y + th, CRGBA(70, 175, 255, (uint8_t)(a * 255.0f)));
+    }
 }
 
 // La musica sigue a cada carro, aunque otro lo maneje (por ejemplo, si te lo roban).
@@ -217,6 +404,20 @@ static void EqOnDraw()
             g_eqOpen ? CRGBA(40, 150, 255, 255) : CRGBA(20, 60, 120, 255));
     EqText(g_panel.l + (g_panel.r - g_panel.l) * 0.76f,
            (g_eqToggle.t + g_eqToggle.b) * 0.5f - 3.0f, "EQ");
+
+    // Radio apagada: se oscurece todo el panel.
+    if (!g_radioOn)
+        FillBox(g_panel, CRGBA(0, 0, 0, 150));
+
+    DrawPowerButton();
+
+    if (g_radioOn)
+        DrawLightFrame();
+
+    // Nombre del efecto, un momento despues de cambiarlo.
+    if (NowMs() < g_labelUntil)
+        EqText(g_panel.l + (g_panel.r - g_panel.l) * 0.70f,
+               g_panel.b + 10.0f, kLightName[g_lightFx]);
 
     if (!g_eqOpen)
         return;
@@ -263,11 +464,29 @@ static void EqOnTouch(int action, int finger, int x, int y)
     if (!g_inVeh.load() || !RadioVisible())
     {
         g_dragging = g_resizing = false;
-        g_touchId = g_eqDrag = g_eqFinger = -1;
+        g_touchId = g_eqDrag = g_eqFinger = g_pwrFinger = -1;
         return;
     }
 
     float fx = (float)x, fy = (float)y;
+
+    // Boton de encendido: toque corto = on/off, mantener = cambiar efecto.
+    if (g_pwrFinger >= 0 && finger == g_pwrFinger)
+    {
+        if (action != 2 && action != 3)
+        {
+            long long held = NowMs() - g_pwrStart;
+            g_pwrFinger = -1;
+
+            if (held >= kLongPressMs)
+            {
+                if (g_radioOn) LightNext();
+            }
+            else
+                PowerToggle();
+        }
+        return;
+    }
 
     if (g_eqDrag >= 0 && finger == g_eqFinger)
     {
@@ -284,6 +503,24 @@ static void EqOnTouch(int action, int finger, int x, int y)
     if (action == 2)
     {
         EqLayout();
+
+        if (EqInside(g_pwrBox, fx, fy))
+        {
+            g_pwrFinger = finger;
+            g_pwrStart = NowMs();
+            return;
+        }
+
+        // Con la radio apagada, los botones y el EQ no responden.
+        if (!g_radioOn)
+        {
+            if (EqInside(g_eqToggle, fx, fy))
+                return;
+
+            for (int i = 0; i < BTN_COUNT; i++)
+                if (EqInside(g_btn[i], fx, fy))
+                    return;
+        }
 
         if (EqInside(g_eqToggle, fx, fy))
         {
@@ -323,6 +560,7 @@ static void EqOnTouch(int action, int finger, int x, int y)
 static void EqInstall()
 {
     EqLoad();
+    LightLoad();
     g_tapVtable.onProcess = EqProcess;
     Events::drawHudEvent += EqOnDraw;
     Events::touchScreenEvent += EqOnTouch;
