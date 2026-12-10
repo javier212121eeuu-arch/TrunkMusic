@@ -7,6 +7,7 @@
 // ---------------- DATOS ----------------
 static std::atomic<float> g_tone[3];          // dB: bajo, medio, agudo
 static const float kToneMax = 12.0f;          // de -12 a +12
+static const float kExtraGain = 1.15f;        // 15% mas fuerte
 static bool g_eqOpen = false;
 static int  g_eqDrag = -1;                    // barra que se esta moviendo
 static int  g_eqFinger = -1;
@@ -95,7 +96,7 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
     }
 
     // Baja un poco el nivel general cuando se sube una barra, para no distorsionar.
-    float pre = powf(10.0f, -boost * 0.5f / 20.0f);
+    float pre = kExtraGain * powf(10.0f, -boost * 0.5f / 20.0f);
 
     for (ma_uint32 i = 0; i < frames; i++)
     {
@@ -111,7 +112,7 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
                 x = y;
             }
 
-            tmp[i * ch + k] = (boost > 0.1f) ? ToneClip(x) : x;
+            tmp[i * ch + k] = ToneClip(x);   // evita que se rompa el sonido
         }
     }
 
@@ -181,8 +182,30 @@ static void EqText(float x, float cy, const char* s)
              CRGBA(255, 255, 255, 255), s);
 }
 
+// La musica sigue a cada carro, aunque otro lo maneje (por ejemplo, si te lo roban).
+static void EqFollowCars()
+{
+    std::lock_guard<std::mutex> lk(g_mtx);
+
+    for (Track* t : g_tracks)
+    {
+        if (t->dead || !t->veh) continue;
+
+        CPlaceable* plc = reinterpret_cast<CPlaceable*>(t->veh);
+        CVector vp = plc->GetPosition();
+        CVector fw = plc->GetForward();
+
+        t->x = vp.x - fw.x * kTrunkBack;
+        t->y = vp.y - fw.y * kTrunkBack;
+        t->z = vp.z - fw.z * kTrunkBack;
+    }
+}
+
 static void EqOnDraw()
 {
+    if (!g_gamePaused.load())
+        EqFollowCars();
+
     // A pie no se ve ni la radio ni el ecualizador; la musica sigue sonando.
     if (!g_inVeh.load() || !RadioVisible())
         return;
