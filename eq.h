@@ -4,6 +4,9 @@
 #pragma once
 
 #include <cmath>
+#include <set>
+#include <cctype>
+#include <cstring>
 
 // ---------------- DATOS ----------------
 static std::atomic<float> g_tone[3];          // dB: bajo, medio, agudo
@@ -402,19 +405,107 @@ static void DrawLightFrame()
     }
 }
 
+typedef bool (*FnDoorBool)(void*, unsigned int);
+static FnDoorBool g_doorClosed = nullptr;
+
+// Diagnostico: lista en el log los simbolos del juego que tienen "Door" en el nombre.
+static void EqScanSymbols()
+{
+    char line[600], path[400] = "";
+    FILE* m = fopen("/proc/self/maps", "r");
+    if (m)
+    {
+        while (fgets(line, sizeof(line), m))
+        {
+            char* p = strstr(line, "libGTASA.so");
+            if (p)
+            {
+                char* s = strchr(line, '/');
+                if (s) { strncpy(path, s, sizeof(path) - 1); char* nl = strchr(path, '\n'); if (nl) *nl = 0; }
+                break;
+            }
+        }
+        fclose(m);
+    }
+
+    if (!path[0]) { Log("SIM: no encontre la ruta de libGTASA.so"); return; }
+    Log(std::string("SIM: leyendo ") + path);
+
+    FILE* f = fopen(path, "rb");
+    if (!f) { Log("SIM: no se pudo abrir la libreria"); return; }
+
+    std::set<std::string> seen;
+    std::vector<char> buf(1 << 20);
+    std::string carry;
+    size_t total = 0;
+
+    while (seen.size() < 150 && total < (size_t)200 << 20)
+    {
+        size_t n = fread(buf.data(), 1, buf.size(), f);
+        if (n == 0) break;
+        total += n;
+
+        std::string chunk = carry + std::string(buf.data(), n);
+        size_t pos = 0;
+        while ((pos = chunk.find("Door", pos)) != std::string::npos && seen.size() < 150)
+        {
+            size_t a = pos;
+            while (a > 0 && (isalnum((unsigned char)chunk[a - 1]) || chunk[a - 1] == '_')) a--;
+            size_t b = pos;
+            while (b < chunk.size() && (isalnum((unsigned char)chunk[b]) || chunk[b] == '_')) b++;
+            if (b < chunk.size() && a >= 0 && chunk.compare(a, 2, "_Z") == 0 && b - a < 120)
+                seen.insert(chunk.substr(a, b - a));
+            pos = b;
+        }
+        carry = chunk.size() > 200 ? chunk.substr(chunk.size() - 200) : chunk;
+    }
+    fclose(f);
+
+    for (auto& s : seen) Log("SIM: " + s);
+    Log("SIM: fin de lista.");
+}
+
 // Busca la funcion del juego que dice cuanto esta abierta una puerta (0 a 1).
 static void EqFindDoorFn()
 {
     g_doorTried = true;
 
-    g_doorRatio = (FnDoorRatio)FindGameSym("_ZN11CAutomobile23GetDooorAngleOpenRatioEj",
-                                           "CAutomobile_GetDooorAngleOpenRatio");
-    if (!g_doorRatio)
-        g_doorRatio = (FnDoorRatio)FindGameSym("_ZN8CVehicle23GetDooorAngleOpenRatioEj",
-                                               "CVehicle_GetDooorAngleOpenRatio");
+    static const char* names[] = {
+        "_ZN11CAutomobile23GetDooorAngleOpenRatioEj",
+        "_ZNK11CAutomobile23GetDooorAngleOpenRatioEj",
+        "_ZN8CVehicle23GetDooorAngleOpenRatioEj",
+        "_ZNK8CVehicle23GetDooorAngleOpenRatioEj",
+        "_ZN11CAutomobile23GetDooorAngleOpenRatioE6eDoors",
+        "_ZNK11CAutomobile23GetDooorAngleOpenRatioE6eDoors",
+        "_ZN8CVehicle23GetDooorAngleOpenRatioE6eDoors",
+        "_ZNK8CVehicle23GetDooorAngleOpenRatioE6eDoors",
+    };
 
-    Log(g_doorRatio ? "CAJUELA: funcion de puerta encontrada."
-                    : "CAJUELA: NO se encontro la funcion de puerta (sonido siempre fuerte).");
+    for (const char* n : names)
+    {
+        g_doorRatio = (FnDoorRatio)FindGameSym(n, "CAutomobile_GetDooorAngleOpenRatio");
+        if (g_doorRatio) { Log(std::string("CAJUELA: usando ") + n); break; }
+    }
+
+    if (!g_doorRatio)
+    {
+        static const char* n2[] = {
+            "_ZN8CVehicle12IsDoorClosedE6eDoors", "_ZNK8CVehicle12IsDoorClosedE6eDoors",
+            "_ZN8CVehicle12IsDoorClosedEj", "_ZNK8CVehicle12IsDoorClosedEj",
+            "_ZN8CVehicle13IsDoorClosedUEj", "_ZN8CVehicle12IsDoorClosedUEj",
+        };
+        for (const char* n : n2)
+        {
+            g_doorClosed = (FnDoorBool)FindGameSym(n, "CVehicle_IsDoorClosed");
+            if (g_doorClosed) { Log(std::string("CAJUELA: usando ") + n); break; }
+        }
+    }
+
+    if (!g_doorRatio && !g_doorClosed)
+    {
+        Log("CAJUELA: NO se encontro ninguna funcion de puerta (sonido siempre fuerte). Buscando simbolos...");
+        EqScanSymbols();
+    }
 }
 
 // La musica sigue a cada carro y se ajusta segun la cajuela.
@@ -441,7 +532,12 @@ static void EqFollowCars()
         float open = 1.0f;   // sin funcion: siempre fuerte
         float raw = 1.0f;
 
-        if (g_doorRatio)
+        if (g_doorClosed && !g_doorRatio)
+        {
+            raw = g_doorClosed(t->veh, (unsigned int)kTrunkDoor) ? 0.0f : 1.0f;
+            open = raw;
+        }
+        else if (g_doorRatio)
         {
             raw = g_doorRatio(t->veh, (unsigned int)kTrunkDoor);
             if (!(raw >= 0.0f)) raw = 0.0f;           // por si sale NaN
