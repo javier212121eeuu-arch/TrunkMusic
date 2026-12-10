@@ -1,567 +1,283 @@
-// eq.h - Ecualizador de 3 barras bajo la radio, boton de encendido con luz azul,
-// bajo fuerte, y radio oculta al bajar del carro.
-// Se incluye en main.cpp DESPUES de radio.h y speaker.h. No cambia radio.h.
+// speaker.h - Parlante que late con el bajo de TrunkMusic.
+// Se incluye en main.cpp DESPUES de radio.h (usa FindGameSym, Log, g_eq, g_mtx, Track...).
+// La posicion se ajusta en TrunkMusicSpeaker.cfg (carpeta del juego), sin recompilar.
 #pragma once
 
 #include <cmath>
 
-// ---------------- DATOS ----------------
-static std::atomic<float> g_tone[3];          // dB: bajo, medio, agudo
-static const float kToneMax = 12.0f;          // de -12 a +12
-static const float kExtraGain = 2.2f;         // volumen extra (1.35 era +35%)
-static const float kBassBoost = 8.0f;         // dB extra de bajo, siempre
-static bool g_eqOpen = false;
-static int  g_eqDrag = -1;                    // barra que se esta moviendo
-static int  g_eqFinger = -1;
-static Box  g_eqBox, g_eqToggle, g_eqPreset[3], g_eqTrack[3];
+// ---------------- AJUSTES FIJOS ----------------
+static const int   kSpkModel   = 2006;   // cr_safe_dial (tu parlante)
+static const float kSpkBassMin = 0.25f;  // abajo de este nivel de bajo no late
+static const int   kSpkBands   = 3;      // bandas de g_eq usadas como "bajo"
+// -----------------------------------------------
 
-// ---------------- BOTON DE ENCENDIDO Y LUZ ----------------
-// Posicion del boton en coordenadas de tu PNG (1080 x 280).
-// Para moverlo, cambia estos tres numeros.
-static const float kPwrX = 1003.0f;
-static const float kPwrY = 217.0f;
-static const float kPwrR = 15.0f;             // radio del boton
+// Valores ajustables (se leen de TrunkMusicSpeaker.cfg)
+static float g_cfgSide   = 0.0f;   // lado: + derecha, - izquierda (metros)
+static float g_cfgBack   = 1.0f;   // atras: metros detras del centro del carro
+static float g_cfgUp     = 0.40f;  // altura: metros hacia arriba
+static float g_cfgSize   = 1.0f;   // tamano: 1.0 = normal, 2.0 = el doble
+static float g_cfgPulse  = 0.12f;  // latido: cuanto se infla con el bajo
+static int   g_cfgTimer  = 0;
 
-static const long long kLongPressMs = 600;    // mantener para cambiar el efecto
+typedef void  (*FnSpkReq)(int, int);
+typedef void  (*FnSpkLoad)(bool);
+typedef void* (*FnSpkCreate)(int, bool);
+typedef void  (*FnSpkAdd)(void*);
+typedef void  (*FnSpkRW)(void*);
 
-static const int   kLightCount = 4;
-static const char* kLightName[kLightCount] = { "RESPIRAR", "TITILAR", "CARGA", "BAJO" };
+static FnSpkReq    s_spkReq = nullptr;
+static FnSpkLoad   s_spkLoad = nullptr;
+static FnSpkCreate s_spkCreate = nullptr;
+static FnSpkAdd    s_spkAdd = nullptr;
+static FnSpkRW     s_spkRWMat = nullptr;     // copia la matriz al modelo 3D (opcional)
+static FnSpkRW     s_spkRWFrame = nullptr;   // avisa al render que cambio
+static FnSpkRW     s_spkCreateRw = nullptr;  // crea el modelo 3D del objeto
 
-static bool      g_radioOn = true;
-static int       g_lightFx = 0;
-static Box       g_pwrBox;
-static int       g_pwrFinger = -1;
-static long long g_pwrStart = 0;
-static long long g_labelUntil = 0;
+static void*  g_spk = nullptr;
+static bool   g_spkTried = false;
+static bool   g_spkNoMat = false;
+static float  g_spkBass = 0.0f;
+static float  g_spkPeak = 0.0f;
+static int    g_spkLogCnt = 0;
+static int    g_spkRwWait = 0;
+static int    g_spkRwTries = 0;
+static bool   g_spkRwOk = false;
 
-// ---------------- SONIDO ----------------
-struct ToneSlot
+// ---------------- ARCHIVO DE AJUSTES ----------------
+static void SpkWriteDefaultCfg(const char* path)
 {
-    void* node;
-    float gain[3];
-    float z[3][2][2];
-};
-
-static float ToneClip(float x)
-{
-    float a = fabsf(x);
-    if (a <= 0.9f) return x;
-    float y = 0.9f + 0.1f * tanhf((a - 0.9f) / 0.1f);
-    return x < 0.0f ? -y : y;
+    FILE* f = fopen(path, "w");
+    if (!f) return;
+    fprintf(f, "lado=%.2f\n", g_cfgSide);
+    fprintf(f, "atras=%.2f\n", g_cfgBack);
+    fprintf(f, "altura=%.2f\n", g_cfgUp);
+    fprintf(f, "tamano=%.2f\n", g_cfgSize);
+    fprintf(f, "latido=%.2f\n", g_cfgPulse);
+    fclose(f);
 }
 
-// type: 0 = bajo (shelf 120 Hz), 1 = medio (pico 1 kHz), 2 = agudo (shelf 6 kHz)
-static void ToneCoefs(int type, float db, float* c)
+static void SpkLoadCfg()
 {
-    float freq = (type == 0) ? 120.0f : (type == 1) ? 1000.0f : 6000.0f;
-    float A = powf(10.0f, db / 40.0f);
-    float w = 6.2831853f * freq / g_engSr;
-    float cw = cosf(w), sw = sinf(w);
-    float b0, b1, b2, a0, a1, a2;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/TrunkMusicSpeaker.cfg", kBaseDir);
 
-    if (type == 1)
+    FILE* f = fopen(path, "r");
+    if (!f)
     {
-        float al = sw / (2.0f * 0.8f);
-        b0 = 1 + al * A;  b1 = -2 * cw;  b2 = 1 - al * A;
-        a0 = 1 + al / A;  a1 = -2 * cw;  a2 = 1 - al / A;
+        SpkWriteDefaultCfg(path);   // lo crea la primera vez para que lo edites
+        return;
+    }
+
+    char key[48];
+    float v;
+    while (fscanf(f, " %47[^=\n]=%f", key, &v) == 2)
+    {
+        if      (!strcmp(key, "lado"))   g_cfgSide = v;
+        else if (!strcmp(key, "atras"))  g_cfgBack = v;
+        else if (!strcmp(key, "altura")) g_cfgUp = v;
+        else if (!strcmp(key, "tamano")) g_cfgSize = v;
+        else if (!strcmp(key, "latido")) g_cfgPulse = v;
+    }
+    fclose(f);
+
+    if (g_cfgSize < 0.1f) g_cfgSize = 0.1f;
+    if (g_cfgSize > 5.0f) g_cfgSize = 5.0f;
+    if (g_cfgPulse < 0.0f) g_cfgPulse = 0.0f;
+    if (g_cfgPulse > 1.0f) g_cfgPulse = 1.0f;
+}
+
+// CPlaceable: vtable (puntero) + CSimpleTransform (16 bytes) + CMatrix* .
+static float* SpkMat(void* e)
+{
+    return *(float**)((char*)e + sizeof(void*) + 16);
+}
+
+// m_pRwObject va justo despues del puntero a la matriz.
+static void* SpkRwObj(void* e)
+{
+    return *(void**)((char*)e + 2 * sizeof(void*) + 16);
+}
+
+static void SpkUpdate(void* e)
+{
+    if (!SpkRwObj(e)) return;   // sin modelo 3D no hay nada que actualizar
+    if (s_spkRWMat) s_spkRWMat(e);
+    if (s_spkRWFrame) s_spkRWFrame(e);
+}
+
+// Si el objeto no tiene modelo 3D, pide al juego que lo cree (se reintenta unas veces).
+static void SpkEnsureRw()
+{
+    if (!g_spk || g_spkRwOk) return;
+
+    if (SpkRwObj(g_spk))
+    {
+        g_spkRwOk = true;
+        Log("SPK: modelo3d listo, ya deberia verse.");
+        return;
+    }
+
+    if (g_spkRwTries >= 6) return;
+    if (++g_spkRwWait < 30) return;   // espera ~30 ticks entre intentos
+    g_spkRwWait = 0;
+    g_spkRwTries++;
+
+    char b[120];
+    if (s_spkCreateRw)
+    {
+        s_spkCreateRw(g_spk);
+        snprintf(b, sizeof(b), "SPK: intento %d de CreateRwObject -> modelo3d=%d",
+                 g_spkRwTries, SpkRwObj(g_spk) ? 1 : 0);
     }
     else
     {
-        float al = sw * 0.7071f;
-        float k = 2.0f * sqrtf(A) * al;
-        float s = (type == 0) ? 1.0f : -1.0f;
-        b0 = A * ((A + 1) - s * (A - 1) * cw + k);
-        b1 = s * 2 * A * ((A - 1) - s * (A + 1) * cw);
-        b2 = A * ((A + 1) - s * (A - 1) * cw - k);
-        a0 = (A + 1) + s * (A - 1) * cw + k;
-        a1 = s * -2 * ((A - 1) + s * (A + 1) * cw);
-        a2 = (A + 1) + s * (A - 1) * cw - k;
+        snprintf(b, sizeof(b), "SPK: intento %d, no existe CreateRwObject.", g_spkRwTries);
     }
-
-    c[0] = b0 / a0; c[1] = b1 / a0; c[2] = b2 / a0;
-    c[3] = a1 / a0; c[4] = a2 / a0;
-}
-
-// Filtra el audio y despues lo pasa al analizador (las barras muestran el cambio).
-static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
-                      float** out, ma_uint32* outCount)
-{
-    static ToneSlot slots[32];
-    static int nextSlot = 0;
-    static std::vector<float> tmp;
-
-    ma_uint32 frames = *inCount < *outCount ? *inCount : *outCount;
-    ma_uint32 ch = g_engCh;
-
-    ToneSlot* s = nullptr;
-    for (int i = 0; i < 32; i++)
-        if (slots[i].node == (void*)node) { s = &slots[i]; break; }
-
-    if (!s)
-    {
-        s = &slots[nextSlot];
-        nextSlot = (nextSlot + 1) % 32;
-        memset(s, 0, sizeof(*s));
-        s->node = (void*)node;
-    }
-
-    tmp.assign(in[0], in[0] + (size_t)frames * ch);
-
-    float c[3][5];
-    float boost = 0.0f;
-    for (int f = 0; f < 3; f++)
-    {
-        float tgt = g_tone[f].load() + (f == 0 ? kBassBoost : 0.0f);
-        s->gain[f] += 0.3f * (tgt - s->gain[f]);
-        ToneCoefs(f, s->gain[f], c[f]);
-        if (s->gain[f] > boost) boost = s->gain[f];
-    }
-
-    // Baja un poco el nivel general cuando se sube una barra, para no distorsionar.
-    float pre = kExtraGain * powf(10.0f, -boost * 0.5f / 20.0f);
-
-    for (ma_uint32 i = 0; i < frames; i++)
-    {
-        for (ma_uint32 k = 0; k < ch && k < 2; k++)
-        {
-            float x = tmp[i * ch + k] * pre;
-
-            for (int f = 0; f < 3; f++)
-            {
-                float y = c[f][0] * x + s->z[f][k][0];
-                s->z[f][k][0] = c[f][1] * x - c[f][3] * y + s->z[f][k][1];
-                s->z[f][k][1] = c[f][2] * x - c[f][4] * y;
-                x = y;
-            }
-
-            tmp[i * ch + k] = ToneClip(x);   // evita que se rompa el sonido
-        }
-    }
-
-    const float* filtered[1] = { tmp.data() };
-    TapProcess(node, filtered, inCount, out, outCount);
-}
-
-// ---------------- AJUSTE GUARDADO ----------------
-static void EqSave()
-{
-    char path[512];
-    snprintf(path, sizeof(path), "%s/TrunkMusicEQ.cfg", kBaseDir);
-    FILE* f = fopen(path, "w");
-    if (!f) return;
-    fprintf(f, "%.1f %.1f %.1f\n", g_tone[0].load(), g_tone[1].load(), g_tone[2].load());
-    fclose(f);
-}
-
-static void EqLoad()
-{
-    char path[512];
-    snprintf(path, sizeof(path), "%s/TrunkMusicEQ.cfg", kBaseDir);
-    FILE* f = fopen(path, "r");
-    if (!f) return;
-    float v[3];
-    if (fscanf(f, "%f %f %f", &v[0], &v[1], &v[2]) == 3)
-        for (int i = 0; i < 3; i++)
-            g_tone[i] = fmaxf(-kToneMax, fminf(kToneMax, v[i]));
-    fclose(f);
-}
-
-static void LightSave()
-{
-    char path[512];
-    snprintf(path, sizeof(path), "%s/TrunkMusicLuz.cfg", kBaseDir);
-    FILE* f = fopen(path, "w");
-    if (!f) return;
-    fprintf(f, "%d\n", g_lightFx);
-    fclose(f);
-}
-
-static void LightLoad()
-{
-    char path[512];
-    snprintf(path, sizeof(path), "%s/TrunkMusicLuz.cfg", kBaseDir);
-    FILE* f = fopen(path, "r");
-    if (!f) return;
-    int v = 0;
-    if (fscanf(f, "%d", &v) == 1 && v >= 0 && v < kLightCount)
-        g_lightFx = v;
-    fclose(f);
-}
-
-// ---------------- ENCENDIDO ----------------
-static void PowerToggle()
-{
-    g_radioOn = !g_radioOn;
-
-    // "Apagar" pausa la musica; "encender" la reanuda.
-    bool wantPaused = !g_radioOn;
-    if (g_paused.load() != wantPaused)
-        g_cmd = 3;
-
-    if (!g_radioOn)
-        g_eqOpen = false;
-
-    Log(g_radioOn ? "RADIO: encendida." : "RADIO: apagada.");
-}
-
-static void LightNext()
-{
-    g_lightFx = (g_lightFx + 1) % kLightCount;
-    g_labelUntil = NowMs() + 1500;
-    LightSave();
-
-    char b[80];
-    snprintf(b, sizeof(b), "LUZ: efecto %d (%s)", g_lightFx, kLightName[g_lightFx]);
     Log(b);
+
+    if (g_spkRwTries >= 6 && !SpkRwObj(g_spk))
+        Log("SPK: sin modelo 3D tras 6 intentos. Revisa que el modelo 2006 (cr_safe_dial.dff) este en el juego.");
 }
 
-// ---------------- PANTALLA ----------------
-static void EqLayout()
+// CMatrix: right en [0..2], adelante en [4..6], arriba en [8..10], posicion en [12..14]
+static void SpeakerTick()
 {
-    Layout();
+    // Relee el archivo de ajustes cada ~2 segundos: puedes editarlo con el juego abierto.
+    if (g_cfgTimer-- <= 0)
+    {
+        g_cfgTimer = 120;
+        SpkLoadCfg();
+    }
 
-    float H = (float)RsGlobal.maximumHeight;
-    float w = g_panel.r - g_panel.l;
-    float h = w * 0.55f;                       // mismo ancho que la radio
+    // ---- 1) Nivel de bajo (de las barras reales del ecualizador) ----
+    void* veh = nullptr;
+    float target = 0.0f;
+    float raw = 0.0f;
 
-    float top = g_panel.b + 4.0f;
-    if (top + h > H) top = g_panel.t - h - 4.0f;
-    g_eqBox = { g_panel.l, top, g_panel.r, top + h };
+    {
+        std::lock_guard<std::mutex> lk(g_mtx);
+        Track* a = g_active ? g_active : g_lastActive;
 
-    // Boton EQ: sobre el boton azul de la radio (con zona de toque mas grande).
-    g_eqToggle = SB(786.0f, 178.0f, 896.0f, 268.0f);
+        if (a && !a->dead && a->veh)
+        {
+            veh = a->veh;
 
-    // Boton de encendido (zona de toque).
-    g_pwrBox = SB(kPwrX - 22.0f, kPwrY - 22.0f, kPwrX + 22.0f, kPwrY + 22.0f);
+            if (!a->paused && !g_gamePaused.load())
+            {
+                float s = 0.0f;
+                for (int i = 0; i < kSpkBands; i++)
+                    s += g_eq[i].load();
+                raw = s / (float)kSpkBands;
+                target = raw;
+            }
+        }
+    }
+
+    if (raw > g_spkPeak) g_spkPeak = raw;
+
+    target = (target - kSpkBassMin) / (1.0f - kSpkBassMin);
+    if (target < 0.0f) target = 0.0f;
+    if (target > 1.0f) target = 1.0f;
+
+    // Sube rapido, baja lento: se siente el golpe del bajo.
+    g_spkBass += (target > g_spkBass ? 0.6f : 0.15f) * (target - g_spkBass);
+
+    // ---- 2) Crear el parlante una sola vez ----
+    if (!g_spk && veh && !g_spkTried)
+    {
+        g_spkTried = true;
+
+        s_spkReq     = (FnSpkReq)FindGameSym("_ZN10CStreaming12RequestModelEii", "CStreaming_RequestModel");
+        s_spkLoad    = (FnSpkLoad)FindGameSym("_ZN10CStreaming22LoadAllRequestedModelsEb", "CStreaming_LoadAllRequestedModels");
+        s_spkCreate  = (FnSpkCreate)FindGameSym("_ZN7CObject6CreateEib", "CObject_Create");
+        s_spkAdd     = (FnSpkAdd)FindGameSym("_ZN6CWorld3AddEP7CEntity", "CWorld_Add");
+
+        s_spkRWMat = (FnSpkRW)FindGameSym("_ZN7CEntity8UpdateRWEv", "CEntity_UpdateRW");
+        if (!s_spkRWMat)
+            s_spkRWMat = (FnSpkRW)FindGameSym("_ZN7CEntity14UpdateRwMatrixEv", "CEntity_UpdateRwMatrix");
+
+        s_spkRWFrame  = (FnSpkRW)FindGameSym("_ZN7CEntity13UpdateRwFrameEv", "CEntity_UpdateRwFrame");
+        s_spkCreateRw = (FnSpkRW)FindGameSym("_ZN7CEntity14CreateRwObjectEv", "CEntity_CreateRwObject");
+
+        char b[200];
+        snprintf(b, sizeof(b), "SPK: simbolos req=%d load=%d create=%d add=%d rwmat=%d rwframe=%d createrw=%d",
+                 s_spkReq ? 1 : 0, s_spkLoad ? 1 : 0, s_spkCreate ? 1 : 0,
+                 s_spkAdd ? 1 : 0, s_spkRWMat ? 1 : 0, s_spkRWFrame ? 1 : 0,
+                 s_spkCreateRw ? 1 : 0);
+        Log(b);
+
+        if (!s_spkReq || !s_spkLoad || !s_spkCreate || !s_spkAdd)
+        {
+            Log("SPK: faltan funciones del juego, no se crea el parlante.");
+            return;
+        }
+
+        s_spkReq(kSpkModel, 0x2 | 0x8);
+        s_spkLoad(false);
+
+        g_spk = s_spkCreate(kSpkModel, false);
+
+        if (!g_spk)
+        {
+            Log("SPK: CObject::Create devolvio null.");
+            return;
+        }
+
+        s_spkAdd(g_spk);
+
+        snprintf(b, sizeof(b), "SPK: parlante creado. modelo3d=%d matriz=%d",
+                 SpkRwObj(g_spk) ? 1 : 0, SpkMat(g_spk) ? 1 : 0);
+        Log(b);
+    }
+
+    if (!g_spk || g_spkNoMat)
+        return;
+
+    // ---- 2b) Asegurar que tenga modelo 3D ----
+    SpkEnsureRw();
+
+    float* sm = SpkMat(g_spk);
+    if (!sm)
+    {
+        g_spkNoMat = true;
+        Log("SPK: el objeto no tiene matriz (offset a verificar).");
+        return;
+    }
+
+    // ---- 3) Sin carro: esconder el parlante bajo el mapa ----
+    float* cm = veh ? SpkMat(veh) : nullptr;
+
+    if (!cm)
+    {
+        sm[14] = -100.0f;
+        SpkUpdate(g_spk);
+        return;
+    }
+
+    // ---- 4) Seguir la cajuela del carro y latir con el bajo ----
+    float s = g_cfgSize * (1.0f + g_spkBass * g_cfgPulse);
 
     for (int i = 0; i < 3; i++)
     {
-        float x = g_eqBox.l + w * (0.02f + 0.325f * i);
-        g_eqPreset[i] = { x, top + h * 0.04f, x + w * 0.31f, top + h * 0.25f };
-
-        float y = top + h * (0.29f + 0.235f * i);
-        g_eqTrack[i] = { g_eqBox.l + w * 0.25f, y, g_eqBox.l + w * 0.83f, y + h * 0.21f };
+        sm[i]     = cm[i] * s;       // derecha
+        sm[4 + i] = cm[4 + i] * s;   // adelante
+        sm[8 + i] = cm[8 + i] * s;   // arriba
     }
-}
 
-static bool EqInside(const Box& b, float x, float y)
-{
-    return x >= b.l && x <= b.r && y >= b.t && y <= b.b;
-}
+    sm[12] = cm[12] + cm[0] * g_cfgSide - cm[4] * g_cfgBack + cm[8] * g_cfgUp;
+    sm[13] = cm[13] + cm[1] * g_cfgSide - cm[5] * g_cfgBack + cm[9] * g_cfgUp;
+    sm[14] = cm[14] + cm[2] * g_cfgSide - cm[6] * g_cfgBack + cm[10] * g_cfgUp;
 
-static void EqText(float x, float cy, const char* s)
-{
-    float unit = ((float)RsGlobal.maximumHeight / 448.0f) * g_panelScale;
-    DrawText(x, cy - 3.0f * unit, kSmallScale * unit * 0.62f, kSmallScale * unit,
-             CRGBA(255, 255, 255, 255), s);
-}
+    SpkUpdate(g_spk);
 
-// Boton de encendido dibujado encima del circulo blanco de la imagen.
-static void DrawPowerButton()
-{
-    float sx = (g_panel.r - g_panel.l) / kSkinW;
-
-    float cx = g_panel.l + kPwrX * sx;
-    float cy = g_panel.t + kPwrY * ((g_panel.b - g_panel.t) / kSkinH);
-    float r = kPwrR * sx;
-
-    // Tapa el circulo blanco que viene pintado en la imagen.
-    FillCircle(cx, cy, r * 1.25f, CRGBA(10, 14, 24, 255));
-
-    CRGBA col = g_radioOn ? CRGBA(70, 175, 255, 255) : CRGBA(200, 50, 50, 255);
-
-    // Aro con hueco arriba.
-    for (int k = 0; k < 10; k++)
+    // ---- 5) Diagnostico: una linea por segundo aprox ----
+    if (++g_spkLogCnt >= 60)
     {
-        float ang = (130.0f + k * 31.0f) * 0.0174533f;
-        float px = cx + cosf(ang) * r * 0.80f;
-        float py = cy - sinf(ang) * r * 0.80f;
-        float dr = r * 0.13f;
-        if (dr < 1.6f) dr = 1.6f;
-        FillCircle(px, py, dr, col);
+        g_spkLogCnt = 0;
+        char b[140];
+        snprintf(b, sizeof(b), "SPK: bajo=%.2f pico=%.2f latido=%.2f modelo3d=%d",
+                 raw, g_spkPeak, g_spkBass, SpkRwObj(g_spk) ? 1 : 0);
+        Log(b);
+        g_spkPeak = 0.0f;
     }
-
-    // Barrita vertical del simbolo de encendido.
-    float bw = r * 0.10f;
-    if (bw < 1.2f) bw = 1.2f;
-    FillBox(cx - bw, cy - r * 0.95f, cx + bw, cy - r * 0.10f, col);
-}
-
-// Nivel de brillo (0 a 1) para los efectos que no son "carga".
-static float LightLevel(float t)
-{
-    if (g_lightFx == 0)   // respirar: sube y baja lento
-        return 0.15f + 0.85f * (0.5f + 0.5f * sinf(t * 1.6f));
-
-    if (g_lightFx == 1)   // titilar: prende y apaga lento
-    {
-        float v = sinf(t * 2.6f) * 3.0f + 0.5f;
-        if (v < 0.0f) v = 0.0f;
-        if (v > 1.0f) v = 1.0f;
-        return 0.12f + 0.88f * v;
-    }
-
-    // bajo: brilla con el bajo de la musica
-    float s = 0.0f;
-    for (int i = 0; i < 3; i++) s += g_eq[i].load();
-    s = (s / 3.0f) * 1.2f;
-    if (s > 1.0f) s = 1.0f;
-    return 0.15f + 0.85f * s;
-}
-
-static void DrawLightFrame()
-{
-    float sx = (g_panel.r - g_panel.l) / kSkinW;
-    Box f = SB(5.0f, 5.0f, 1075.0f, 275.0f);
-
-    float th = 3.0f * sx;
-    if (th < 2.0f) th = 2.0f;
-
-    float t = (float)(NowMs() % 3600000LL) / 1000.0f;
-
-    if (g_lightFx != 2)
-    {
-        float lv = LightLevel(t);
-        uint8_t aCore = (uint8_t)(lv * 235.0f);
-        uint8_t aGlow = (uint8_t)(lv * 70.0f);
-
-        // Brillo suave (mas grueso) y nucleo (mas fino).
-        float gt = th * 2.4f;
-        FillBox(f.l, f.t, f.r, f.t + gt, CRGBA(40, 150, 255, aGlow));
-        FillBox(f.l, f.b - gt, f.r, f.b, CRGBA(40, 150, 255, aGlow));
-        FillBox(f.l, f.t, f.l + gt, f.b, CRGBA(40, 150, 255, aGlow));
-        FillBox(f.r - gt, f.t, f.r, f.b, CRGBA(40, 150, 255, aGlow));
-
-        FillBox(f.l, f.t, f.r, f.t + th, CRGBA(60, 170, 255, aCore));
-        FillBox(f.l, f.b - th, f.r, f.b, CRGBA(60, 170, 255, aCore));
-        FillBox(f.l, f.t, f.l + th, f.b, CRGBA(60, 170, 255, aCore));
-        FillBox(f.r - th, f.t, f.r, f.b, CRGBA(60, 170, 255, aCore));
-        return;
-    }
-
-    // Carga: marco tenue y una luz que lo recorre.
-    CRGBA dim(40, 150, 255, 40);
-    FillBox(f.l, f.t, f.r, f.t + th, dim);
-    FillBox(f.l, f.b - th, f.r, f.b, dim);
-    FillBox(f.l, f.t, f.l + th, f.b, dim);
-    FillBox(f.r - th, f.t, f.r, f.b, dim);
-
-    float w = f.r - f.l;
-    float h = f.b - f.t;
-    float P = 2.0f * (w + h);
-    float headS = fmodf(t * 0.40f, 1.0f) * P;
-    float len = P * 0.22f;
-    float st = th * 2.0f;
-
-    for (float d = 0.0f; d < len; d += st)
-    {
-        float s = headS - d;
-        if (s < 0.0f) s += P;
-
-        float x, y;
-        if (s < w)               { x = f.l + s;                 y = f.t; }
-        else if (s < w + h)      { x = f.r;                     y = f.t + (s - w); }
-        else if (s < 2 * w + h)  { x = f.r - (s - w - h);       y = f.b; }
-        else                     { x = f.l;                     y = f.b - (s - 2 * w - h); }
-
-        float a = 1.0f - d / len;
-        FillBox(x - th, y - th, x + th, y + th, CRGBA(70, 175, 255, (uint8_t)(a * 255.0f)));
-    }
-}
-
-// La musica sigue a cada carro, aunque otro lo maneje (por ejemplo, si te lo roban).
-static void EqFollowCars()
-{
-    std::lock_guard<std::mutex> lk(g_mtx);
-
-    for (Track* t : g_tracks)
-    {
-        if (t->dead || !t->veh) continue;
-
-        CPlaceable* plc = reinterpret_cast<CPlaceable*>(t->veh);
-        CVector vp = plc->GetPosition();
-        CVector fw = plc->GetForward();
-
-        t->x = vp.x - fw.x * kTrunkBack;
-        t->y = vp.y - fw.y * kTrunkBack;
-        t->z = vp.z - fw.z * kTrunkBack;
-    }
-}
-
-static void EqOnDraw()
-{
-    if (!g_gamePaused.load())
-        EqFollowCars();
-
-    // A pie no se ve ni la radio ni el ecualizador; la musica sigue sonando.
-    if (!g_inVeh.load() || !RadioVisible())
-        return;
-
-    OnDraw();
-    EqLayout();
-
-    FillBox(SB(808.0f, 192.0f, 882.0f, 232.0f),
-            g_eqOpen ? CRGBA(40, 150, 255, 255) : CRGBA(20, 60, 120, 255));
-    EqText(g_panel.l + (g_panel.r - g_panel.l) * 0.76f,
-           (g_eqToggle.t + g_eqToggle.b) * 0.5f - 3.0f, "EQ");
-
-    // Radio apagada: se oscurece todo el panel.
-    if (!g_radioOn)
-        FillBox(g_panel, CRGBA(0, 0, 0, 150));
-
-    DrawPowerButton();
-
-    if (g_radioOn)
-        DrawLightFrame();
-
-    // Nombre del efecto, un momento despues de cambiarlo.
-    if (NowMs() < g_labelUntil)
-        EqText(g_panel.l + (g_panel.r - g_panel.l) * 0.70f,
-               g_panel.b + 10.0f, kLightName[g_lightFx]);
-
-    if (!g_eqOpen)
-        return;
-
-    float w = g_eqBox.r - g_eqBox.l;
-    FillBox(g_eqBox, CRGBA(8, 12, 22, 225));
-
-    static const char* preset[3] = { "NORMAL", "BAJO+", "MEDIO" };
-    static const char* name[3] = { "BAJO", "MEDIO", "AGUDO" };
-
-    for (int i = 0; i < 3; i++)
-    {
-        const Box& p = g_eqPreset[i];
-        FillBox(p, CRGBA(25, 70, 130, 255));
-        EqText(p.l + w * 0.05f, (p.t + p.b) * 0.5f, preset[i]);
-
-        const Box& t = g_eqTrack[i];
-        float cy = (t.t + t.b) * 0.5f;
-        float v = g_tone[i].load();
-        float mid = (t.l + t.r) * 0.5f;
-        float knob = mid + (v / kToneMax) * (t.r - t.l) * 0.5f;
-
-        FillBox(t.l, cy - 3.0f, t.r, cy + 3.0f, CRGBA(40, 55, 90, 255));
-        FillBox(fminf(mid, knob), cy - 3.0f, fmaxf(mid, knob), cy + 3.0f,
-                CRGBA(40, 150, 255, 255));
-        FillCircle(knob, cy, (t.b - t.t) * 0.30f, CRGBA(170, 220, 255, 255));
-
-        char val[12];
-        snprintf(val, sizeof(val), "%+d", (int)lroundf(v));
-        EqText(g_eqBox.l + w * 0.03f, cy, name[i]);
-        EqText(g_eqBox.l + w * 0.88f, cy, val);
-    }
-}
-
-static void EqSetFromX(int i, float x)
-{
-    const Box& t = g_eqTrack[i];
-    float v = ((x - t.l) / (t.r - t.l) * 2.0f - 1.0f) * kToneMax;
-    g_tone[i] = fmaxf(-kToneMax, fminf(kToneMax, v));
-}
-
-static void EqOnTouch(int action, int finger, int x, int y)
-{
-    if (!g_inVeh.load() || !RadioVisible())
-    {
-        g_dragging = g_resizing = false;
-        g_touchId = g_eqDrag = g_eqFinger = g_pwrFinger = -1;
-        return;
-    }
-
-    float fx = (float)x, fy = (float)y;
-
-    // Boton de encendido: toque corto = on/off, mantener = cambiar efecto.
-    if (g_pwrFinger >= 0 && finger == g_pwrFinger)
-    {
-        if (action != 2 && action != 3)
-        {
-            long long held = NowMs() - g_pwrStart;
-            g_pwrFinger = -1;
-
-            if (held >= kLongPressMs)
-            {
-                if (g_radioOn) LightNext();
-            }
-            else
-                PowerToggle();
-        }
-        return;
-    }
-
-    if (g_eqDrag >= 0 && finger == g_eqFinger)
-    {
-        if (action == 3 || action == 2)
-            EqSetFromX(g_eqDrag, fx);
-        else
-        {
-            g_eqDrag = g_eqFinger = -1;
-            EqSave();
-        }
-        return;
-    }
-
-    if (action == 2)
-    {
-        EqLayout();
-
-        if (EqInside(g_pwrBox, fx, fy))
-        {
-            g_pwrFinger = finger;
-            g_pwrStart = NowMs();
-            return;
-        }
-
-        // Con la radio apagada, los botones y el EQ no responden.
-        if (!g_radioOn)
-        {
-            if (EqInside(g_eqToggle, fx, fy))
-                return;
-
-            for (int i = 0; i < BTN_COUNT; i++)
-                if (EqInside(g_btn[i], fx, fy))
-                    return;
-        }
-
-        if (EqInside(g_eqToggle, fx, fy))
-        {
-            g_eqOpen = !g_eqOpen;
-            return;
-        }
-
-        if (g_eqOpen && EqInside(g_eqBox, fx, fy))
-        {
-            static const float preset[3][3] = { {0, 0, 0}, {9, 0, 2}, {-2, 6, 0} };
-
-            for (int i = 0; i < 3; i++)
-            {
-                if (EqInside(g_eqPreset[i], fx, fy))
-                {
-                    for (int k = 0; k < 3; k++) g_tone[k] = preset[i][k];
-                    EqSave();
-                }
-                else if (EqInside(g_eqTrack[i], fx, fy))
-                {
-                    g_eqDrag = i;
-                    g_eqFinger = finger;
-                    EqSetFromX(i, fx);
-                }
-            }
-            return;
-        }
-    }
-
-    // Que otro dedo (acelerador, etc.) no corte el arrastre de la radio.
-    if (action != 2 && action != 3 && (g_dragging || g_resizing) && finger != g_touchId)
-        return;
-
-    OnTouch(action, finger, x, y);
-}
-
-static void EqInstall()
-{
-    EqLoad();
-    LightLoad();
-    g_tapVtable.onProcess = EqProcess;
-    Events::drawHudEvent += EqOnDraw;
-    Events::touchScreenEvent += EqOnTouch;
 }
