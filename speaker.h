@@ -73,6 +73,7 @@ static void SpkLoadCfg()
     float v;
     while (fscanf(f, " %47[^=\n]=%f", key, &v) == 2)
     {
+        if (!std::isfinite(v)) continue;
         if      (!strcmp(key, "lado"))   g_cfgSide = v;
         else if (!strcmp(key, "atras"))  g_cfgBack = v;
         else if (!strcmp(key, "altura")) g_cfgUp = v;
@@ -112,8 +113,12 @@ static void SpkWriteFrame(void* e)
     char* frame = *(char**)(obj + 8);
     if (!frame || (uintptr_t)frame < 0x10000) return;
 
-    float* rm = (float*)(frame + 32);
+    // Nunca escribir numeros invalidos (NaN) en el modelo: se vuelve invisible.
     static const int idx[12] = {0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14};
+    for (int i = 0; i < 12; i++)
+        if (!std::isfinite(m[idx[i]])) return;
+
+    float* rm = (float*)(frame + 32);
     for (int i = 0; i < 12; i++) rm[idx[i]] = m[idx[i]];
 
     uint32_t* fl = (uint32_t*)(rm + 3);
@@ -204,6 +209,10 @@ static void SpeakerTick()
         }
     }
 
+    // Si el analizador manda NaN, lo tratamos como silencio (si no, el parlante desaparece).
+    if (!std::isfinite(raw)) { raw = 0.0f; target = 0.0f; }
+    if (!std::isfinite(g_spkBass)) g_spkBass = 0.0f;
+
     if (raw > g_spkPeak) g_spkPeak = raw;
 
     target = (target - kSpkBassMin) / (1.0f - kSpkBassMin);
@@ -287,6 +296,7 @@ static void SpeakerTick()
 
     // ---- 4) Seguir la cajuela del carro y latir con el bajo ----
     float s = g_cfgSize * (1.0f + g_spkBass * g_cfgPulse);
+    if (!std::isfinite(s) || s < 0.05f) s = 1.0f;
 
     for (int i = 0; i < 3; i++)
     {
@@ -305,7 +315,7 @@ static void SpeakerTick()
     if (++g_spkLogCnt >= 60)
     {
         g_spkLogCnt = 0;
-        char b[140];
+        char b[160];
         snprintf(b, sizeof(b), "SPK: bajo=%.2f pico=%.2f latido=%.2f modelo3d=%d pos=%.1f,%.1f,%.1f carro=%.1f,%.1f,%.1f",
                  raw, g_spkPeak, g_spkBass, SpkRwObj(g_spk) ? 1 : 0,
                  sm[12], sm[13], sm[14], cm[12], cm[13], cm[14]);
