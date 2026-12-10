@@ -681,9 +681,6 @@ static void OnUserResume()
 // Panel flotante.
 #include "radio.h"
 
-// Panel flotante.
-#include "radio.h"
-
 // Parlante que late con el bajo.
 #include "speaker.h"
 
