@@ -1,6 +1,5 @@
 // speaker.h - Parlante que late con el bajo de TrunkMusic.
 // Se incluye en main.cpp DESPUES de radio.h (usa FindGameSym, Log, g_eq, g_mtx, Track...).
-// Solo el tamano cambia con el bajo. Todo lo que dice "VERIFICAR" no esta probado en 2.10.
 #pragma once
 
 #include <cmath>
@@ -9,7 +8,7 @@
 static const int   kSpkModel   = 2006;   // cr_safe_dial (tu parlante)
 static const float kSpkPulse   = 0.12f;  // cuanto se infla (0.12 = hasta 12% mas grande)
 static const float kSpkBassMin = 0.25f;  // abajo de este nivel de bajo no late
-static const int   kSpkBands   = 3;      // bandas de g_eq usadas como "bajo": 60, 100 y 160 Hz
+static const int   kSpkBands   = 3;      // bandas de g_eq usadas como "bajo"
 static const float kSpkBack    = 2.0f;   // metros detras del centro del carro
 static const float kSpkUp      = 0.15f;  // metros hacia arriba
 // -----------------------------------------
@@ -24,16 +23,17 @@ static FnSpkReq    s_spkReq = nullptr;
 static FnSpkLoad   s_spkLoad = nullptr;
 static FnSpkCreate s_spkCreate = nullptr;
 static FnSpkAdd    s_spkAdd = nullptr;
-static FnSpkRW     s_spkRWMat = nullptr;    // copia la matriz al modelo 3D
+static FnSpkRW     s_spkRWMat = nullptr;    // copia la matriz al modelo 3D (opcional)
 static FnSpkRW     s_spkRWFrame = nullptr;  // avisa al render que cambio
 
 static void*  g_spk = nullptr;
 static bool   g_spkTried = false;
 static bool   g_spkNoMat = false;
 static float  g_spkBass = 0.0f;
+static float  g_spkPeak = 0.0f;
+static int    g_spkLogCnt = 0;
 
 // CPlaceable: vtable (puntero) + CSimpleTransform (16 bytes) + CMatrix* .
-// 0x14 en 32 bits, 0x18 en 64 bits. VERIFICAR en 2.10.
 static float* SpkMat(void* e)
 {
     return *(float**)((char*)e + sizeof(void*) + 16);
@@ -41,8 +41,8 @@ static float* SpkMat(void* e)
 
 static void SpkUpdate(void* e)
 {
-    s_spkRWMat(e);
-    s_spkRWFrame(e);
+    if (s_spkRWMat) s_spkRWMat(e);
+    if (s_spkRWFrame) s_spkRWFrame(e);
 }
 
 // CMatrix: right en [0..2], adelante en [4..6], arriba en [8..10], posicion en [12..14]
@@ -51,6 +51,7 @@ static void SpeakerTick()
     // ---- 1) Nivel de bajo (de las barras reales del ecualizador) ----
     void* veh = nullptr;
     float target = 0.0f;
+    float raw = 0.0f;
 
     {
         std::lock_guard<std::mutex> lk(g_mtx);
@@ -65,10 +66,13 @@ static void SpeakerTick()
                 float s = 0.0f;
                 for (int i = 0; i < kSpkBands; i++)
                     s += g_eq[i].load();
-                target = s / (float)kSpkBands;
+                raw = s / (float)kSpkBands;
+                target = raw;
             }
         }
     }
+
+    if (raw > g_spkPeak) g_spkPeak = raw;
 
     target = (target - kSpkBassMin) / (1.0f - kSpkBassMin);
     if (target < 0.0f) target = 0.0f;
@@ -82,12 +86,16 @@ static void SpeakerTick()
     {
         g_spkTried = true;
 
-        // VERIFICAR estos simbolos en tu libGTASA.so 2.10.
         s_spkReq     = (FnSpkReq)FindGameSym("_ZN10CStreaming12RequestModelEii", "CStreaming_RequestModel");
         s_spkLoad    = (FnSpkLoad)FindGameSym("_ZN10CStreaming22LoadAllRequestedModelsEb", "CStreaming_LoadAllRequestedModels");
         s_spkCreate  = (FnSpkCreate)FindGameSym("_ZN7CObject6CreateEib", "CObject_Create");
         s_spkAdd     = (FnSpkAdd)FindGameSym("_ZN6CWorld3AddEP7CEntity", "CWorld_Add");
-        s_spkRWMat   = (FnSpkRW)FindGameSym("_ZN7CEntity14UpdateRwMatrixEv", "CEntity_UpdateRwMatrix");
+
+        // Nombre correcto en SA: CEntity::UpdateRW. Se prueba el viejo como respaldo.
+        s_spkRWMat = (FnSpkRW)FindGameSym("_ZN7CEntity8UpdateRWEv", "CEntity_UpdateRW");
+        if (!s_spkRWMat)
+            s_spkRWMat = (FnSpkRW)FindGameSym("_ZN7CEntity14UpdateRwMatrixEv", "CEntity_UpdateRwMatrix");
+
         s_spkRWFrame = (FnSpkRW)FindGameSym("_ZN7CEntity13UpdateRwFrameEv", "CEntity_UpdateRwFrame");
 
         char b[180];
@@ -96,13 +104,16 @@ static void SpeakerTick()
                  s_spkAdd ? 1 : 0, s_spkRWMat ? 1 : 0, s_spkRWFrame ? 1 : 0);
         Log(b);
 
-        if (!s_spkReq || !s_spkLoad || !s_spkCreate || !s_spkAdd || !s_spkRWMat || !s_spkRWFrame)
+        // rwmat y rwframe ya no son obligatorios.
+        if (!s_spkReq || !s_spkLoad || !s_spkCreate || !s_spkAdd)
         {
             Log("SPK: faltan funciones del juego, no se crea el parlante.");
             return;
         }
 
-        // Cargar el modelo y mantenerlo en memoria (flags: VERIFICAR).
+        if (!s_spkRWMat && !s_spkRWFrame)
+            Log("SPK: aviso, no hay funcion para actualizar el modelo 3D; puede no latir.");
+
         s_spkReq(kSpkModel, 0x2 | 0x8);
         s_spkLoad(false);
 
@@ -116,7 +127,6 @@ static void SpeakerTick()
 
         s_spkAdd(g_spk);
 
-        // m_pRwObject va justo despues del puntero a la matriz. VERIFICAR.
         void* rw = *(void**)((char*)g_spk + 2 * sizeof(void*) + 16);
         snprintf(b, sizeof(b), "SPK: parlante creado. modelo3d=%d matriz=%d",
                  rw ? 1 : 0, SpkMat(g_spk) ? 1 : 0);
@@ -159,4 +169,14 @@ static void SpeakerTick()
     sm[14] = cm[14] - cm[6] * kSpkBack + cm[10] * kSpkUp;
 
     SpkUpdate(g_spk);
+
+    // ---- 5) Diagnostico: una linea por segundo aprox ----
+    if (++g_spkLogCnt >= 60)
+    {
+        g_spkLogCnt = 0;
+        char b[120];
+        snprintf(b, sizeof(b), "SPK: bajo=%.2f pico=%.2f latido=%.2f", raw, g_spkPeak, g_spkBass);
+        Log(b);
+        g_spkPeak = 0.0f;
+    }
 }
