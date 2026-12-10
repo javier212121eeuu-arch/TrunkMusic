@@ -95,6 +95,7 @@ struct TapNode
 {
     ma_node_base base;
     std::atomic<bool> active{false};
+    std::atomic<float> trunkOpen{1.0f}; // 0 = cajuela cerrada, 1 = abierta
 };
 
 // Deja pasar el audio igual y, de paso, lo analiza por bandas.
@@ -244,7 +245,7 @@ static Track* g_active = nullptr;
 static Track* g_lastActive = nullptr;
 static int g_frame = 0;
 
-static const float kBaseVol = 0.6f;
+static const float kBaseVol = 1.0f;
 static const float kNearDist = 4.0f;
 static const float kFarDist = 45.0f;
 static const float kTrunkBack = 2.5f;
@@ -698,6 +699,6 @@ ON_MOD_LOAD()
     Events::userPauseEvent += OnUserPause;
     Events::userResumeEvent += OnUserResume;
 
-    Log("v0.10.0: ecualizador y radio oculta a pie.");
+    Log("v0.10.1: cajuela, mas volumen, parlante.");
     std::thread(PlayerThread).detach();
 }
