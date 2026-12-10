@@ -9,8 +9,8 @@ static const int   kSpkModel   = 2006;   // cr_safe_dial (tu parlante)
 static const float kSpkPulse   = 0.12f;  // cuanto se infla (0.12 = hasta 12% mas grande)
 static const float kSpkBassMin = 0.25f;  // abajo de este nivel de bajo no late
 static const int   kSpkBands   = 3;      // bandas de g_eq usadas como "bajo"
-static const float kSpkBack    = 2.0f;   // metros detras del centro del carro
-static const float kSpkUp      = 0.15f;  // metros hacia arriba
+static const float kSpkBack    = 1.0f;   // metros detras del centro del carro
+static const float kSpkUp      = 0.40f;  // metros hacia arriba
 // -----------------------------------------
 
 typedef void  (*FnSpkReq)(int, int);
@@ -23,8 +23,9 @@ static FnSpkReq    s_spkReq = nullptr;
 static FnSpkLoad   s_spkLoad = nullptr;
 static FnSpkCreate s_spkCreate = nullptr;
 static FnSpkAdd    s_spkAdd = nullptr;
-static FnSpkRW     s_spkRWMat = nullptr;    // copia la matriz al modelo 3D (opcional)
-static FnSpkRW     s_spkRWFrame = nullptr;  // avisa al render que cambio
+static FnSpkRW     s_spkRWMat = nullptr;     // copia la matriz al modelo 3D (opcional)
+static FnSpkRW     s_spkRWFrame = nullptr;   // avisa al render que cambio
+static FnSpkRW     s_spkCreateRw = nullptr;  // crea el modelo 3D del objeto
 
 static void*  g_spk = nullptr;
 static bool   g_spkTried = false;
@@ -32,6 +33,9 @@ static bool   g_spkNoMat = false;
 static float  g_spkBass = 0.0f;
 static float  g_spkPeak = 0.0f;
 static int    g_spkLogCnt = 0;
+static int    g_spkRwWait = 0;
+static int    g_spkRwTries = 0;
+static bool   g_spkRwOk = false;
 
 // CPlaceable: vtable (puntero) + CSimpleTransform (16 bytes) + CMatrix* .
 static float* SpkMat(void* e)
@@ -39,10 +43,51 @@ static float* SpkMat(void* e)
     return *(float**)((char*)e + sizeof(void*) + 16);
 }
 
+// m_pRwObject va justo despues del puntero a la matriz.
+static void* SpkRwObj(void* e)
+{
+    return *(void**)((char*)e + 2 * sizeof(void*) + 16);
+}
+
 static void SpkUpdate(void* e)
 {
+    if (!SpkRwObj(e)) return;   // sin modelo 3D no hay nada que actualizar
     if (s_spkRWMat) s_spkRWMat(e);
     if (s_spkRWFrame) s_spkRWFrame(e);
+}
+
+// Si el objeto no tiene modelo 3D, pide al juego que lo cree (se reintenta unas veces).
+static void SpkEnsureRw()
+{
+    if (!g_spk || g_spkRwOk) return;
+
+    if (SpkRwObj(g_spk))
+    {
+        g_spkRwOk = true;
+        Log("SPK: modelo3d listo, ya deberia verse.");
+        return;
+    }
+
+    if (g_spkRwTries >= 6) return;
+    if (++g_spkRwWait < 30) return;   // espera ~30 ticks entre intentos
+    g_spkRwWait = 0;
+    g_spkRwTries++;
+
+    char b[120];
+    if (s_spkCreateRw)
+    {
+        s_spkCreateRw(g_spk);
+        snprintf(b, sizeof(b), "SPK: intento %d de CreateRwObject -> modelo3d=%d",
+                 g_spkRwTries, SpkRwObj(g_spk) ? 1 : 0);
+    }
+    else
+    {
+        snprintf(b, sizeof(b), "SPK: intento %d, no existe CreateRwObject.", g_spkRwTries);
+    }
+    Log(b);
+
+    if (g_spkRwTries >= 6 && !SpkRwObj(g_spk))
+        Log("SPK: sin modelo 3D tras 6 intentos. Revisa que el modelo 2006 (cr_safe_dial.dff) este en el juego.");
 }
 
 // CMatrix: right en [0..2], adelante en [4..6], arriba en [8..10], posicion en [12..14]
@@ -91,28 +136,25 @@ static void SpeakerTick()
         s_spkCreate  = (FnSpkCreate)FindGameSym("_ZN7CObject6CreateEib", "CObject_Create");
         s_spkAdd     = (FnSpkAdd)FindGameSym("_ZN6CWorld3AddEP7CEntity", "CWorld_Add");
 
-        // Nombre correcto en SA: CEntity::UpdateRW. Se prueba el viejo como respaldo.
         s_spkRWMat = (FnSpkRW)FindGameSym("_ZN7CEntity8UpdateRWEv", "CEntity_UpdateRW");
         if (!s_spkRWMat)
             s_spkRWMat = (FnSpkRW)FindGameSym("_ZN7CEntity14UpdateRwMatrixEv", "CEntity_UpdateRwMatrix");
 
-        s_spkRWFrame = (FnSpkRW)FindGameSym("_ZN7CEntity13UpdateRwFrameEv", "CEntity_UpdateRwFrame");
+        s_spkRWFrame  = (FnSpkRW)FindGameSym("_ZN7CEntity13UpdateRwFrameEv", "CEntity_UpdateRwFrame");
+        s_spkCreateRw = (FnSpkRW)FindGameSym("_ZN7CEntity14CreateRwObjectEv", "CEntity_CreateRwObject");
 
-        char b[180];
-        snprintf(b, sizeof(b), "SPK: simbolos req=%d load=%d create=%d add=%d rwmat=%d rwframe=%d",
+        char b[200];
+        snprintf(b, sizeof(b), "SPK: simbolos req=%d load=%d create=%d add=%d rwmat=%d rwframe=%d createrw=%d",
                  s_spkReq ? 1 : 0, s_spkLoad ? 1 : 0, s_spkCreate ? 1 : 0,
-                 s_spkAdd ? 1 : 0, s_spkRWMat ? 1 : 0, s_spkRWFrame ? 1 : 0);
+                 s_spkAdd ? 1 : 0, s_spkRWMat ? 1 : 0, s_spkRWFrame ? 1 : 0,
+                 s_spkCreateRw ? 1 : 0);
         Log(b);
 
-        // rwmat y rwframe ya no son obligatorios.
         if (!s_spkReq || !s_spkLoad || !s_spkCreate || !s_spkAdd)
         {
             Log("SPK: faltan funciones del juego, no se crea el parlante.");
             return;
         }
-
-        if (!s_spkRWMat && !s_spkRWFrame)
-            Log("SPK: aviso, no hay funcion para actualizar el modelo 3D; puede no latir.");
 
         s_spkReq(kSpkModel, 0x2 | 0x8);
         s_spkLoad(false);
@@ -127,14 +169,16 @@ static void SpeakerTick()
 
         s_spkAdd(g_spk);
 
-        void* rw = *(void**)((char*)g_spk + 2 * sizeof(void*) + 16);
         snprintf(b, sizeof(b), "SPK: parlante creado. modelo3d=%d matriz=%d",
-                 rw ? 1 : 0, SpkMat(g_spk) ? 1 : 0);
+                 SpkRwObj(g_spk) ? 1 : 0, SpkMat(g_spk) ? 1 : 0);
         Log(b);
     }
 
     if (!g_spk || g_spkNoMat)
         return;
+
+    // ---- 2b) Asegurar que tenga modelo 3D ----
+    SpkEnsureRw();
 
     float* sm = SpkMat(g_spk);
     if (!sm)
@@ -174,8 +218,9 @@ static void SpeakerTick()
     if (++g_spkLogCnt >= 60)
     {
         g_spkLogCnt = 0;
-        char b[120];
-        snprintf(b, sizeof(b), "SPK: bajo=%.2f pico=%.2f latido=%.2f", raw, g_spkPeak, g_spkBass);
+        char b[140];
+        snprintf(b, sizeof(b), "SPK: bajo=%.2f pico=%.2f latido=%.2f modelo3d=%d",
+                 raw, g_spkPeak, g_spkBass, SpkRwObj(g_spk) ? 1 : 0);
         Log(b);
         g_spkPeak = 0.0f;
     }
