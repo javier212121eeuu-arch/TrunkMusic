@@ -1,5 +1,5 @@
 // eq.h - Ecualizador de 3 barras bajo la radio, boton de encendido con luz azul,
-// bajo fuerte, y radio oculta al bajar del carro.
+// bajo fuerte, efecto cajuela (cerrada = suave, abierta = fuerte).
 // Se incluye en main.cpp DESPUES de radio.h y speaker.h. No cambia radio.h.
 #pragma once
 
@@ -8,12 +8,21 @@
 // ---------------- DATOS ----------------
 static std::atomic<float> g_tone[3];          // dB: bajo, medio, agudo
 static const float kToneMax = 12.0f;          // de -12 a +12
-static const float kExtraGain = 2.2f;         // volumen extra (1.35 era +35%)
+static const float kExtraGain = 3.2f;         // VOLUMEN: sube este numero para mas fuerte
 static const float kBassBoost = 8.0f;         // dB extra de bajo, siempre
 static bool g_eqOpen = false;
 static int  g_eqDrag = -1;                    // barra que se esta moviendo
 static int  g_eqFinger = -1;
 static Box  g_eqBox, g_eqToggle, g_eqPreset[3], g_eqTrack[3];
+
+// ---------------- CAJUELA ----------------
+static const float kClosedGain = 0.55f;       // volumen con cajuela cerrada (1.0 = igual que abierta)
+static const float kClosedCutoff = 1500.0f;   // Hz: con cajuela cerrada se oyen solo los graves/medios
+static const int   kTrunkDoor = 1;            // 1 = cajuela (BOOT)
+
+typedef float (*FnDoorRatio)(void*, unsigned int);
+static FnDoorRatio g_doorRatio = nullptr;
+static bool        g_doorTried = false;
 
 // ---------------- BOTON DE ENCENDIDO Y LUZ ----------------
 // Posicion del boton en coordenadas de tu PNG (1080 x 280).
@@ -40,6 +49,8 @@ struct ToneSlot
     void* node;
     float gain[3];
     float z[3][2][2];
+    float lp[2];       // filtro de cajuela cerrada
+    float openS;       // apertura suavizada (0 cerrada, 1 abierta)
 };
 
 static float ToneClip(float x)
@@ -103,6 +114,7 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
         nextSlot = (nextSlot + 1) % 32;
         memset(s, 0, sizeof(*s));
         s->node = (void*)node;
+        s->openS = 1.0f;
     }
 
     tmp.assign(in[0], in[0] + (size_t)frames * ch);
@@ -120,6 +132,17 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
     // Baja un poco el nivel general cuando se sube una barra, para no distorsionar.
     float pre = kExtraGain * powf(10.0f, -boost * 0.5f / 20.0f);
 
+    // Cajuela: apertura de ESTE carro (la calcula EqFollowCars).
+    TapNode* tn = (TapNode*)node;
+    float openT = tn->trunkOpen.load();
+    s->openS += 0.08f * (openT - s->openS);
+    float op = s->openS;
+
+    float trunkGain = kClosedGain + (1.0f - kClosedGain) * op;
+    float cutoff = kClosedCutoff + (20000.0f - kClosedCutoff) * op * op;
+    bool useLp = op < 0.97f;
+    float lpA = 1.0f - expf(-6.2831853f * cutoff / g_engSr);
+
     for (ma_uint32 i = 0; i < frames; i++)
     {
         for (ma_uint32 k = 0; k < ch && k < 2; k++)
@@ -133,6 +156,16 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
                 s->z[f][k][1] = c[f][2] * x - c[f][4] * y;
                 x = y;
             }
+
+            if (useLp)
+            {
+                s->lp[k] += lpA * (x - s->lp[k]);
+                x = s->lp[k];
+            }
+            else
+                s->lp[k] = x;
+
+            x *= trunkGain;
 
             tmp[i * ch + k] = ToneClip(x);   // evita que se rompa el sonido
         }
@@ -369,9 +402,28 @@ static void DrawLightFrame()
     }
 }
 
-// La musica sigue a cada carro, aunque otro lo maneje (por ejemplo, si te lo roban).
+// Busca la funcion del juego que dice cuanto esta abierta una puerta (0 a 1).
+static void EqFindDoorFn()
+{
+    g_doorTried = true;
+
+    g_doorRatio = (FnDoorRatio)FindGameSym("_ZN11CAutomobile23GetDooorAngleOpenRatioEj",
+                                           "CAutomobile_GetDooorAngleOpenRatio");
+    if (!g_doorRatio)
+        g_doorRatio = (FnDoorRatio)FindGameSym("_ZN8CVehicle23GetDooorAngleOpenRatioEj",
+                                               "CVehicle_GetDooorAngleOpenRatio");
+
+    Log(g_doorRatio ? "CAJUELA: funcion de puerta encontrada."
+                    : "CAJUELA: NO se encontro la funcion de puerta (sonido siempre fuerte).");
+}
+
+// La musica sigue a cada carro y se ajusta segun la cajuela.
 static void EqFollowCars()
 {
+    static int logCnt = 0;
+
+    if (!g_doorTried) EqFindDoorFn();
+
     std::lock_guard<std::mutex> lk(g_mtx);
 
     for (Track* t : g_tracks)
@@ -385,6 +437,27 @@ static void EqFollowCars()
         t->x = vp.x - fw.x * kTrunkBack;
         t->y = vp.y - fw.y * kTrunkBack;
         t->z = vp.z - fw.z * kTrunkBack;
+
+        float open = 1.0f;   // sin funcion: siempre fuerte
+        float raw = 1.0f;
+
+        if (g_doorRatio)
+        {
+            raw = g_doorRatio(t->veh, (unsigned int)kTrunkDoor);
+            if (!(raw >= 0.0f)) raw = 0.0f;           // por si sale NaN
+            open = raw * 1.5f;                        // medio abierta ya suena fuerte
+            if (open > 1.0f) open = 1.0f;
+        }
+
+        t->tap.trunkOpen.store(open);
+
+        if (t == (g_active ? g_active : g_lastActive) && ++logCnt >= 120)
+        {
+            logCnt = 0;
+            char b[100];
+            snprintf(b, sizeof(b), "CAJUELA: apertura=%.2f", raw);
+            Log(b);
+        }
     }
 }
 
