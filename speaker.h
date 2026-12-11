@@ -1,25 +1,27 @@
-// speaker.h - Parlante que late con el bajo de TrunkMusic.
+// speaker.h - Parlante: marco fijo + cono que vibra con el bajo de TrunkMusic.
 // Se incluye en main.cpp DESPUES de radio.h (usa FindGameSym, Log, g_eq, g_mtx, Track...).
-// La posicion se ajusta en TrunkMusicSpeaker.cfg (carpeta del juego), sin recompilar.
+// Ajustes en TrunkMusicSpeaker.cfg (carpeta del juego), sin recompilar.
 #pragma once
 
 #include <cmath>
 #include <cstdint>
 
 // ---------------- AJUSTES FIJOS ----------------
-static const int   kSpkModel   = 2006;   // cr_safe_dial (tu parlante)
-static const float kSpkBassMin = 0.25f;  // abajo de este nivel de bajo no late
-static const int   kSpkBands   = 3;      // bandas de g_eq usadas como "bajo"
-static const float kSpkReAdd   = 6.0f;   // metros que se mueve antes de re-registrarlo en el mundo
+static const int   kSpkModel     = 2006;  // marco (cr_safe_dial)
+static const int   kSpkConeModel = 2007;  // CONO: cambia por el ID de tu modelo del cono
+static const float kSpkBassMin   = 0.25f; // abajo de este nivel de bajo no vibra
+static const int   kSpkBands     = 3;     // bandas de g_eq usadas como "bajo"
+static const float kSpkReAdd     = 6.0f;  // metros que se mueve antes de re-registrarlo
 // -----------------------------------------------
 
 // Valores ajustables (se leen de TrunkMusicSpeaker.cfg)
-static float g_cfgSide   = 0.0f;   // lado: + derecha, - izquierda (metros)
-static float g_cfgBack   = 1.8f;   // atras: metros detras del centro del carro
-static float g_cfgUp     = 0.60f;  // altura: metros hacia arriba
-static float g_cfgSize   = 1.0f;   // tamano: 1.0 = normal, 2.0 = el doble
-static float g_cfgPulse  = 0.12f;  // latido: cuanto se infla con el bajo
-static int   g_cfgTimer  = 0;
+static float g_cfgSide  = 0.0f;   // lado: + derecha, - izquierda (metros)
+static float g_cfgBack  = 1.8f;   // atras: metros detras del centro del carro
+static float g_cfgUp    = 0.60f;  // altura: metros hacia arriba
+static float g_cfgSize  = 1.0f;   // tamano: 1.0 = normal
+static float g_cfgPush  = 0.03f;  // empuje: metros que se mueve el cono con el bajo
+static float g_cfgAxis  = 1.0f;   // eje del empuje: 0 = lado, 1 = adelante, 2 = arriba
+static int   g_cfgTimer = 0;
 
 typedef void  (*FnSpkReq)(int, int);
 typedef void  (*FnSpkLoad)(bool);
@@ -31,23 +33,32 @@ static FnSpkReq    s_spkReq = nullptr;
 static FnSpkLoad   s_spkLoad = nullptr;
 static FnSpkCreate s_spkCreate = nullptr;
 static FnSpkAdd    s_spkAdd = nullptr;
-static FnSpkAdd    s_spkRemove = nullptr;    // saca el objeto del mundo (para re-registrarlo)
-static FnSpkRW     s_spkRWMat = nullptr;     // copia la matriz al modelo 3D (opcional)
-static FnSpkRW     s_spkRWFrame = nullptr;   // avisa al render que cambio
-static FnSpkRW     s_spkCreateRw = nullptr;  // crea el modelo 3D del objeto
+static FnSpkAdd    s_spkRemove = nullptr;
+static FnSpkRW     s_spkRWMat = nullptr;
+static FnSpkRW     s_spkRWFrame = nullptr;
+static FnSpkRW     s_spkCreateRw = nullptr;
 
-static void*  g_spk = nullptr;
+// Una pieza del parlante (marco o cono).
+struct SpkPart
+{
+    void* obj = nullptr;
+    const char* name = "";
+    bool inWorld = false;
+    bool rwOk = false;
+    int rwWait = 0;
+    int rwTries = 0;
+    float ax = 0.0f, ay = 0.0f, az = 0.0f;
+    int reAddCnt = 0;
+};
+
+static SpkPart g_spkFrame;   // marco (quieto)
+static SpkPart g_spkCone;    // cono (vibra)
+
 static bool   g_spkTried = false;
 static bool   g_spkNoMat = false;
 static float  g_spkBass = 0.0f;
 static float  g_spkPeak = 0.0f;
 static int    g_spkLogCnt = 0;
-static int    g_spkRwWait = 0;
-static int    g_spkRwTries = 0;
-static bool   g_spkRwOk = false;
-static bool   g_spkInWorld = false;
-static float  g_spkAddX = 0.0f, g_spkAddY = 0.0f, g_spkAddZ = 0.0f;
-static int    g_spkReAddCnt = 0;
 
 // ---------------- ARCHIVO DE AJUSTES ----------------
 static void SpkWriteDefaultCfg(const char* path)
@@ -58,7 +69,8 @@ static void SpkWriteDefaultCfg(const char* path)
     fprintf(f, "atras=%.2f\n", g_cfgBack);
     fprintf(f, "altura=%.2f\n", g_cfgUp);
     fprintf(f, "tamano=%.2f\n", g_cfgSize);
-    fprintf(f, "latido=%.2f\n", g_cfgPulse);
+    fprintf(f, "empuje=%.3f\n", g_cfgPush);
+    fprintf(f, "eje=%.0f\n", g_cfgAxis);
     fclose(f);
 }
 
@@ -70,7 +82,7 @@ static void SpkLoadCfg()
     FILE* f = fopen(path, "r");
     if (!f)
     {
-        SpkWriteDefaultCfg(path);   // lo crea la primera vez para que lo edites
+        SpkWriteDefaultCfg(path);
         return;
     }
 
@@ -83,14 +95,18 @@ static void SpkLoadCfg()
         else if (!strcmp(key, "atras"))  g_cfgBack = v;
         else if (!strcmp(key, "altura")) g_cfgUp = v;
         else if (!strcmp(key, "tamano")) g_cfgSize = v;
-        else if (!strcmp(key, "latido")) g_cfgPulse = v;
+        else if (!strcmp(key, "empuje")) g_cfgPush = v;
+        else if (!strcmp(key, "eje"))    g_cfgAxis = v;
     }
     fclose(f);
 
     if (g_cfgSize < 0.1f) g_cfgSize = 0.1f;
     if (g_cfgSize > 5.0f) g_cfgSize = 5.0f;
-    if (g_cfgPulse < 0.0f) g_cfgPulse = 0.0f;
-    if (g_cfgPulse > 1.0f) g_cfgPulse = 1.0f;
+    if (g_cfgPush < -1.0f) g_cfgPush = -1.0f;
+    if (g_cfgPush > 1.0f) g_cfgPush = 1.0f;
+    if (g_cfgAxis < 0.5f) g_cfgAxis = 0.0f;
+    else if (g_cfgAxis < 1.5f) g_cfgAxis = 1.0f;
+    else g_cfgAxis = 2.0f;
 }
 
 // CPlaceable: vtable (puntero) + CSimpleTransform (16 bytes) + CMatrix* .
@@ -105,10 +121,9 @@ static void* SpkRwObj(void* e)
     return *(void**)((char*)e + 2 * sizeof(void*) + 16);
 }
 
-// Copia la matriz del objeto directo al "frame" del modelo 3D (el juego no trae UpdateRW).
-// RwObject: parent (el frame) en offset 8. RwFrame: matriz "modelling" en offset 32.
 static bool g_spkFrameLogged = false;
 
+// Copia la matriz del objeto directo al "frame" del modelo 3D.
 static void SpkWriteFrame(void* e)
 {
     float* m = SpkMat(e);
@@ -118,7 +133,6 @@ static void SpkWriteFrame(void* e)
     char* frame = *(char**)(obj + 8);
     if (!frame || (uintptr_t)frame < 0x10000) return;
 
-    // Nunca escribir numeros invalidos (NaN) en el modelo: se vuelve invisible.
     static const int idx[12] = {0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14};
     for (int i = 0; i < 12; i++)
         if (!std::isfinite(m[idx[i]])) return;
@@ -127,7 +141,7 @@ static void SpkWriteFrame(void* e)
     for (int i = 0; i < 12; i++) rm[idx[i]] = m[idx[i]];
 
     uint32_t* fl = (uint32_t*)(rm + 3);
-    *fl = (*fl & ~0x20003u) | 0x2u;   // matriz cambiada, no es identidad
+    *fl = (*fl & ~0x20003u) | 0x2u;
 
     if (!g_spkFrameLogged)
     {
@@ -140,94 +154,110 @@ static void SpkWriteFrame(void* e)
 
 static void SpkUpdate(void* e)
 {
-    if (!SpkRwObj(e)) return;   // sin modelo 3D no hay nada que actualizar
+    if (!SpkRwObj(e)) return;
     if (s_spkRWMat) s_spkRWMat(e);
     else SpkWriteFrame(e);
     if (s_spkRWFrame) s_spkRWFrame(e);
 }
 
-// El juego solo dibuja los objetos que estan registrados en el "sector" del mapa donde
-// estan. Hay que registrarlo YA en su posicion final y volver a hacerlo si se aleja.
-static void SpkSyncWorld(float x, float y, float z)
+// Registra la pieza en el mundo YA en su posicion final y la re-registra si se aleja.
+static void SpkSyncWorld(SpkPart& p, float x, float y, float z)
 {
-    if (!g_spk || !s_spkAdd) return;
+    if (!p.obj || !s_spkAdd) return;
 
-    if (!g_spkInWorld)
+    if (!p.inWorld)
     {
-        s_spkAdd(g_spk);
-        g_spkInWorld = true;
-        g_spkAddX = x; g_spkAddY = y; g_spkAddZ = z;
+        s_spkAdd(p.obj);
+        p.inWorld = true;
+        p.ax = x; p.ay = y; p.az = z;
 
         char b[120];
-        snprintf(b, sizeof(b), "SPK: registrado en el mundo en %.1f,%.1f,%.1f", x, y, z);
+        snprintf(b, sizeof(b), "SPK: %s registrado en el mundo en %.1f,%.1f,%.1f", p.name, x, y, z);
         Log(b);
         return;
     }
 
-    float dx = x - g_spkAddX, dy = y - g_spkAddY, dz = z - g_spkAddZ;
+    float dx = x - p.ax, dy = y - p.ay, dz = z - p.az;
     if (dx * dx + dy * dy + dz * dz < kSpkReAdd * kSpkReAdd) return;
 
-    if (s_spkRemove) s_spkRemove(g_spk);
-    s_spkAdd(g_spk);
-    g_spkAddX = x; g_spkAddY = y; g_spkAddZ = z;
+    if (s_spkRemove) s_spkRemove(p.obj);
+    s_spkAdd(p.obj);
+    p.ax = x; p.ay = y; p.az = z;
 
-    // Si el modelo 3D se perdio al sacarlo, que se vuelva a pedir.
-    if (!SpkRwObj(g_spk))
+    if (!SpkRwObj(p.obj))
     {
-        g_spkRwOk = false;
-        g_spkRwTries = 0;
-        g_spkRwWait = 30;
+        p.rwOk = false;
+        p.rwTries = 0;
+        p.rwWait = 30;
     }
 
-    if (++g_spkReAddCnt <= 3)
-        Log("SPK: re-registrado en el mundo (el carro se movio).");
+    if (++p.reAddCnt <= 3)
+    {
+        char b[100];
+        snprintf(b, sizeof(b), "SPK: %s re-registrado (el carro se movio).", p.name);
+        Log(b);
+    }
 }
 
-// Si el objeto no tiene modelo 3D, pide al juego que lo cree (se reintenta unas veces).
-static void SpkEnsureRw()
+// Si la pieza no tiene modelo 3D, pide al juego que lo cree.
+static void SpkEnsureRw(SpkPart& p)
 {
-    if (!g_spk || g_spkRwOk) return;
+    if (!p.obj || p.rwOk) return;
 
-    if (SpkRwObj(g_spk))
+    char b[160];
+
+    if (SpkRwObj(p.obj))
     {
-        g_spkRwOk = true;
-        Log("SPK: modelo3d listo, ya deberia verse.");
+        p.rwOk = true;
+        snprintf(b, sizeof(b), "SPK: %s modelo3d listo.", p.name);
+        Log(b);
         return;
     }
 
-    if (g_spkRwTries >= 6) return;
-    if (++g_spkRwWait < 30) return;   // espera ~30 ticks entre intentos
-    g_spkRwWait = 0;
-    g_spkRwTries++;
+    if (p.rwTries >= 6) return;
+    if (++p.rwWait < 30) return;
+    p.rwWait = 0;
+    p.rwTries++;
 
-    char b[120];
     if (s_spkCreateRw)
     {
-        s_spkCreateRw(g_spk);
-        snprintf(b, sizeof(b), "SPK: intento %d de CreateRwObject -> modelo3d=%d",
-                 g_spkRwTries, SpkRwObj(g_spk) ? 1 : 0);
+        s_spkCreateRw(p.obj);
+        snprintf(b, sizeof(b), "SPK: %s intento %d de CreateRwObject -> modelo3d=%d",
+                 p.name, p.rwTries, SpkRwObj(p.obj) ? 1 : 0);
     }
     else
     {
-        snprintf(b, sizeof(b), "SPK: intento %d, no existe CreateRwObject.", g_spkRwTries);
+        snprintf(b, sizeof(b), "SPK: %s intento %d, no existe CreateRwObject.", p.name, p.rwTries);
     }
     Log(b);
 
-    if (g_spkRwTries >= 6 && !SpkRwObj(g_spk))
-        Log("SPK: sin modelo 3D tras 6 intentos. Revisa que el modelo 2006 (cr_safe_dial.dff) este en el juego.");
+    if (p.rwTries >= 6 && !SpkRwObj(p.obj))
+    {
+        snprintf(b, sizeof(b), "SPK: %s sin modelo 3D tras 6 intentos. Revisa que el modelo este en el juego.", p.name);
+        Log(b);
+    }
+}
+
+// Esconde una pieza bajo el mapa.
+static void SpkHide(SpkPart& p)
+{
+    if (!p.obj) return;
+    float* m = SpkMat(p.obj);
+    if (!m) return;
+    m[14] = -100.0f;
+    SpkUpdate(p.obj);
 }
 
 // CMatrix: right en [0..2], adelante en [4..6], arriba en [8..10], posicion en [12..14]
 static void SpeakerTick()
 {
-    // Relee el archivo de ajustes cada ~2 segundos: puedes editarlo con el juego abierto.
     if (g_cfgTimer-- <= 0)
     {
         g_cfgTimer = 120;
         SpkLoadCfg();
     }
 
-    // ---- 1) Nivel de bajo (de las barras reales del ecualizador) ----
+    // ---- 1) Nivel de bajo ----
     void* veh = nullptr;
     float target = 0.0f;
     float raw = 0.0f;
@@ -251,7 +281,6 @@ static void SpeakerTick()
         }
     }
 
-    // Si el analizador manda NaN, lo tratamos como silencio (si no, el parlante desaparece).
     if (!std::isfinite(raw)) { raw = 0.0f; target = 0.0f; }
     if (!std::isfinite(g_spkBass)) g_spkBass = 0.0f;
 
@@ -264,10 +293,12 @@ static void SpeakerTick()
     // Sube rapido, baja lento: se siente el golpe del bajo.
     g_spkBass += (target > g_spkBass ? 0.6f : 0.15f) * (target - g_spkBass);
 
-    // ---- 2) Crear el parlante una sola vez (aun sin registrarlo en el mundo) ----
-    if (!g_spk && veh && !g_spkTried)
+    // ---- 2) Crear marco y cono una sola vez ----
+    if (!g_spkFrame.obj && veh && !g_spkTried)
     {
         g_spkTried = true;
+        g_spkFrame.name = "marco";
+        g_spkCone.name = "cono";
 
         s_spkReq     = (FnSpkReq)FindGameSym("_ZN10CStreaming12RequestModelEii", "CStreaming_RequestModel");
         s_spkLoad    = (FnSpkLoad)FindGameSym("_ZN10CStreaming22LoadAllRequestedModelsEb", "CStreaming_LoadAllRequestedModels");
@@ -296,73 +327,105 @@ static void SpeakerTick()
         }
 
         s_spkReq(kSpkModel, 0x2 | 0x8);
+        s_spkReq(kSpkConeModel, 0x2 | 0x8);
         s_spkLoad(false);
 
-        g_spk = s_spkCreate(kSpkModel, false);
+        g_spkFrame.obj = s_spkCreate(kSpkModel, false);
+        g_spkCone.obj  = s_spkCreate(kSpkConeModel, false);
 
-        if (!g_spk)
+        if (!g_spkFrame.obj)
         {
-            Log("SPK: CObject::Create devolvio null.");
+            Log("SPK: CObject::Create del marco devolvio null.");
             return;
         }
 
-        snprintf(b, sizeof(b), "SPK: parlante creado. modelo3d=%d matriz=%d",
-                 SpkRwObj(g_spk) ? 1 : 0, SpkMat(g_spk) ? 1 : 0);
+        if (!g_spkCone.obj)
+            Log("SPK: CObject::Create del cono devolvio null (revisa kSpkConeModel). Solo se ve el marco.");
+
+        snprintf(b, sizeof(b), "SPK: creado. marco modelo3d=%d | cono=%d modelo3d=%d",
+                 SpkRwObj(g_spkFrame.obj) ? 1 : 0,
+                 g_spkCone.obj ? 1 : 0,
+                 (g_spkCone.obj && SpkRwObj(g_spkCone.obj)) ? 1 : 0);
         Log(b);
     }
 
-    if (!g_spk || g_spkNoMat)
+    if (!g_spkFrame.obj || g_spkNoMat)
         return;
 
-    float* sm = SpkMat(g_spk);
-    if (!sm)
+    float* fm = SpkMat(g_spkFrame.obj);
+    float* km = g_spkCone.obj ? SpkMat(g_spkCone.obj) : nullptr;
+
+    if (!fm)
     {
         g_spkNoMat = true;
-        Log("SPK: el objeto no tiene matriz (offset a verificar).");
+        Log("SPK: el marco no tiene matriz (offset a verificar).");
         return;
     }
 
-    // ---- 3) Sin carro: esconder el parlante bajo el mapa ----
+    // ---- 3) Sin carro: esconder todo bajo el mapa ----
     float* cm = veh ? SpkMat(veh) : nullptr;
 
     if (!cm)
     {
-        sm[14] = -100.0f;
-        SpkUpdate(g_spk);
+        SpkHide(g_spkFrame);
+        SpkHide(g_spkCone);
         return;
     }
 
-    // ---- 4) Seguir la cajuela del carro y latir con el bajo ----
-    float s = g_cfgSize * (1.0f + g_spkBass * g_cfgPulse);
+    // ---- 4) Seguir la cajuela: marco quieto, cono con empuje ----
+    float s = g_cfgSize;
     if (!std::isfinite(s) || s < 0.05f) s = 1.0f;
 
+    float bx = cm[12] + cm[0] * g_cfgSide - cm[4] * g_cfgBack + cm[8] * g_cfgUp;
+    float by = cm[13] + cm[1] * g_cfgSide - cm[5] * g_cfgBack + cm[9] * g_cfgUp;
+    float bz = cm[14] + cm[2] * g_cfgSide - cm[6] * g_cfgBack + cm[10] * g_cfgUp;
+
+    // Marco
     for (int i = 0; i < 3; i++)
     {
-        sm[i]     = cm[i] * s;       // derecha
-        sm[4 + i] = cm[4 + i] * s;   // adelante
-        sm[8 + i] = cm[8 + i] * s;   // arriba
+        fm[i]     = cm[i] * s;
+        fm[4 + i] = cm[4 + i] * s;
+        fm[8 + i] = cm[8 + i] * s;
     }
+    fm[12] = bx; fm[13] = by; fm[14] = bz;
 
-    sm[12] = cm[12] + cm[0] * g_cfgSide - cm[4] * g_cfgBack + cm[8] * g_cfgUp;
-    sm[13] = cm[13] + cm[1] * g_cfgSide - cm[5] * g_cfgBack + cm[9] * g_cfgUp;
-    sm[14] = cm[14] + cm[2] * g_cfgSide - cm[6] * g_cfgBack + cm[10] * g_cfgUp;
+    SpkSyncWorld(g_spkFrame, bx, by, bz);
+    SpkEnsureRw(g_spkFrame);
+    SpkUpdate(g_spkFrame.obj);
 
-    // Registrarlo en el mundo YA en su sitio (y re-registrarlo si el carro se aleja).
-    SpkSyncWorld(sm[12], sm[13], sm[14]);
+    // Cono: misma orientacion y tamano, pero se desplaza con el bajo.
+    if (km)
+    {
+        int ax = (int)g_cfgAxis;            // 0 = lado, 1 = adelante, 2 = arriba
+        int o = ax * 4;
+        float d = g_spkBass * g_cfgPush * s;
 
-    // ---- 4b) Asegurar que tenga modelo 3D ----
-    SpkEnsureRw();
+        for (int i = 0; i < 3; i++)
+        {
+            km[i]     = cm[i] * s;
+            km[4 + i] = cm[4 + i] * s;
+            km[8 + i] = cm[8 + i] * s;
+        }
 
-    SpkUpdate(g_spk);
+        km[12] = bx + cm[o + 0] * d;
+        km[13] = by + cm[o + 1] * d;
+        km[14] = bz + cm[o + 2] * d;
+
+        SpkSyncWorld(g_spkCone, km[12], km[13], km[14]);
+        SpkEnsureRw(g_spkCone);
+        SpkUpdate(g_spkCone.obj);
+    }
 
     // ---- 5) Diagnostico: una linea por segundo aprox ----
     if (++g_spkLogCnt >= 60)
     {
         g_spkLogCnt = 0;
-        char b[160];
-        snprintf(b, sizeof(b), "SPK: bajo=%.2f pico=%.2f latido=%.2f modelo3d=%d pos=%.1f,%.1f,%.1f carro=%.1f,%.1f,%.1f",
-                 raw, g_spkPeak, g_spkBass, SpkRwObj(g_spk) ? 1 : 0,
-                 sm[12], sm[13], sm[14], cm[12], cm[13], cm[14]);
+        char b[200];
+        snprintf(b, sizeof(b), "SPK: bajo=%.2f pico=%.2f vibra=%.2f marco3d=%d cono3d=%d pos=%.1f,%.1f,%.1f",
+                 raw, g_spkPeak, g_spkBass,
+                 SpkRwObj(g_spkFrame.obj) ? 1 : 0,
+                 (g_spkCone.obj && SpkRwObj(g_spkCone.obj)) ? 1 : 0,
+                 fm[12], fm[13], fm[14]);
         Log(b);
         g_spkPeak = 0.0f;
     }
