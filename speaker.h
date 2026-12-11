@@ -9,7 +9,7 @@
 
 // ---------------- AJUSTES FIJOS ----------------
 static const int   kSpkModel   = 2006;   // modelo del marco (cr_safe_dial)
-static const float kSpkBassMin = 0.25f;  // abajo de este nivel de bajo no vibra
+static const float kSpkBassMin = 0.70f;  // abajo de este nivel de bajo no vibra
 static const int   kSpkBands   = 3;      // bandas de g_eq usadas como "bajo"
 static const float kSpkReAdd   = 6.0f;   // metros antes de re-registrarlo en el mundo
 // -----------------------------------------------
