@@ -1,8 +1,9 @@
-// speaker.h - Parlante en DOS modelos: marco fijo (modelo 2006) + cono aparte que vibra con el bajo.
+// speaker.h v5 - Parlante en DOS modelos: marco FIJO (modelo 2006) + cono aparte que vibra con el bajo.
 // Se incluye en main.cpp DESPUES de radio.h (usa FindGameSym, Log, g_eq, g_mtx, Track...).
-// Ajustes en TrunkMusicSpeaker.cfg (carpeta del juego), sin recompilar.
+// Ajustes en TrunkMusicSpeaker2.cfg (carpeta del juego), sin recompilar.
 //   modelo_cono = numero (ID) del objeto de GTA que reemplazaste con el cono. 0 = sin cono.
-// v4: arregla el cierre al cambiar de carro (Remove con la posicion vieja). v3: sin cono aparte, todo el parlante late. v2: ya NO lee el carro cuando estas a pie (evita el cierre del juego) y el cono late con los golpes del bajo.
+// v5: el marco NUNCA se mueve con el bajo (solo el cono). La senal del bajo se auto-normaliza
+//     (antes estaba saturada y casi no se notaba). Cfg nuevo (TrunkMusicSpeaker2.cfg) con empuje 0.12.
 #pragma once
 
 #include <cmath>
@@ -10,18 +11,18 @@
 
 // ---------------- AJUSTES FIJOS ----------------
 static const int   kSpkModel    = 2006;   // modelo del marco (cr_safe_dial)
-static const float kSpkBeatGain = 4.0f;   // sensibilidad del golpe (sube = vibra mas)
+static const float kSpkBeatGain = 1.3f;   // sensibilidad del golpe (sube = vibra mas)
 static const int   kSpkBands    = 3;      // bandas de g_eq usadas como "bajo"
 static const bool  kSpkEnabled  = true;   // false = apaga TODO el parlante (para descartar fallos)
 static const float kSpkReAdd    = 6.0f;   // metros antes de re-registrarlo en el mundo
 // -----------------------------------------------
 
-// Valores ajustables (se leen de TrunkMusicSpeaker.cfg)
+// Valores ajustables (se leen de TrunkMusicSpeaker2.cfg)
 static float g_cfgSide  = 0.0f;   // lado: + derecha, - izquierda (metros)
 static float g_cfgBack  = 1.8f;   // atras: metros detras del centro del carro
 static float g_cfgUp    = 0.60f;  // altura: metros hacia arriba
 static float g_cfgSize  = 1.0f;   // tamano: 1.0 = normal
-static float g_cfgPush  = 0.03f;  // empuje: metros que se mueve el cono con el bajo (puede ser negativo)
+static float g_cfgPush  = 0.12f;  // empuje: metros que se mueve el CONO con el bajo (puede ser negativo)
 static float g_cfgAxis  = 1.0f;   // eje del empuje: 0 = lado, 1 = adelante/atras, 2 = arriba/abajo
 static int   g_cfgTimer = 0;
 
@@ -60,16 +61,18 @@ struct SpkObj
     int   reAddCnt = 0;
 };
 
-static SpkObj g_spkFrame;   // marco
-static SpkObj g_spkCone;    // cono
+static SpkObj g_spkFrame;   // marco (siempre quieto)
+static SpkObj g_spkCone;    // cono (el unico que late)
 
 static bool  g_spkSymTried = false;
 static bool  g_spkSymOk = false;
 static float g_spkBass = 0.0f;
 static float g_spkAvg = 0.0f;
+static float g_spkHi = 0.0f;     // maximo lento (para normalizar el bajo)
 static float g_spkPeak = 0.0f;
 static int   g_spkLogCnt = 0;
 static bool  g_spkFrameLogged = false;
+static bool  g_spkConeWarned = false;
 
 // Copia de la ultima matriz del carro (para no leer el carro cuando estas a pie).
 static float g_cmCopy[16];
@@ -96,7 +99,7 @@ static void SpkWriteDefaultCfg(const char* path)
 static void SpkLoadCfg()
 {
     char path[512];
-    snprintf(path, sizeof(path), "%s/TrunkMusicSpeaker.cfg", kBaseDir);
+    snprintf(path, sizeof(path), "%s/TrunkMusicSpeaker2.cfg", kBaseDir);
 
     FILE* f = fopen(path, "r");
     if (!f)
@@ -107,7 +110,6 @@ static void SpkLoadCfg()
 
     char key[48];
     float v;
-    bool gotCone = false;
 
     while (fscanf(f, " %47[^=\n]=%f", key, &v) == 2)
     {
@@ -118,26 +120,12 @@ static void SpkLoadCfg()
         else if (!strcmp(key, "tamano"))      g_cfgSize = v;
         else if (!strcmp(key, "empuje"))      g_cfgPush = v;
         else if (!strcmp(key, "eje"))         g_cfgAxis = v;
-        else if (!strcmp(key, "modelo_cono")) { g_cfgConeModel = (int)v; gotCone = true; }
+        else if (!strcmp(key, "modelo_cono")) g_cfgConeModel = (int)v;
         else if (!strcmp(key, "cono_lado"))   g_cfgConeSide = v;
         else if (!strcmp(key, "cono_atras"))  g_cfgConeBack = v;
         else if (!strcmp(key, "cono_altura")) g_cfgConeUp = v;
     }
     fclose(f);
-
-    // Archivo viejo sin las lineas del cono: se las agrego para que solo cambies el numero.
-    if (!gotCone)
-    {
-        FILE* a = fopen(path, "a");
-        if (a)
-        {
-            fprintf(a, "\nmodelo_cono=%d\n", g_cfgConeModel);
-            fprintf(a, "cono_lado=%.2f\n", g_cfgConeSide);
-            fprintf(a, "cono_atras=%.2f\n", g_cfgConeBack);
-            fprintf(a, "cono_altura=%.2f\n", g_cfgConeUp);
-            fclose(a);
-        }
-    }
 
     if (g_cfgSize < 0.1f) g_cfgSize = 0.1f;
     if (g_cfgSize > 5.0f) g_cfgSize = 5.0f;
@@ -344,7 +332,8 @@ static void SpeakerTick()
     if (!verLogged)
     {
         verLogged = true;
-        Log(kSpkEnabled ? "SPK: version v4 activa." : "SPK: version v4 APAGADA (kSpkEnabled=false).");
+        Log(kSpkEnabled ? "SPK: version v5 activa (marco quieto, solo late el cono)."
+                        : "SPK: version v5 APAGADA (kSpkEnabled=false).");
     }
     if (!kSpkEnabled) return;
 
@@ -381,10 +370,17 @@ static void SpeakerTick()
     if (!std::isfinite(g_spkBass)) g_spkBass = 0.0f;
     if (raw > g_spkPeak) g_spkPeak = raw;
 
-    // Solo vibra con los GOLPES: lo que sube por encima del promedio lento.
+    // Promedio lento y maximo lento: el golpe se mide dentro de ESE rango,
+    // asi aunque el bajo este siempre alto (0.8-0.95) igual se nota la diferencia.
     g_spkAvg += 0.02f * (raw - g_spkAvg);
-    float target = (raw - g_spkAvg) * kSpkBeatGain;
-    if (target < 0.0f) target = 0.0f;
+    if (raw > g_spkHi) g_spkHi = raw;
+    else               g_spkHi += 0.004f * (raw - g_spkHi);
+
+    float range = g_spkHi - g_spkAvg;
+    if (range < 0.03f) range = 0.03f;
+
+    float target = ((raw - g_spkAvg) / range) * kSpkBeatGain;
+    if (!std::isfinite(target) || target < 0.0f) target = 0.0f;
     if (target > 1.0f) target = 1.0f;
 
     // Sube rapido, baja lento: se siente el golpe del bajo.
@@ -416,6 +412,12 @@ static void SpeakerTick()
             g_spkCone.model = g_cfgConeModel;
             SpkCreateObj(g_spkCone, "cono");
         }
+    }
+
+    if (g_spkFrame.e && g_cfgConeModel <= 0 && !g_spkConeWarned)
+    {
+        g_spkConeWarned = true;
+        Log("SPK: modelo_cono=0 en TrunkMusicSpeaker2.cfg -> no hay cono, nada late. Pon el ID del cono.");
     }
 
     if (!g_spkFrame.e || g_spkFrame.noMat)
@@ -473,7 +475,7 @@ static void SpeakerTick()
 
     const float* cm = g_cmCopy;   // a pie se usa la ultima posicion conocida
 
-    // ---- 4) Seguir la cajuela: el marco quieto, el cono se mueve con el bajo ----
+    // ---- 4) El MARCO sigue la cajuela y se queda QUIETO (nunca late) ----
     float s = g_cfgSize;
     if (!std::isfinite(s) || s < 0.05f) s = 1.0f;
 
@@ -488,20 +490,11 @@ static void SpeakerTick()
     sm[13] = cm[13] + cm[1] * g_cfgSide - cm[5] * g_cfgBack + cm[9] * g_cfgUp;
     sm[14] = cm[14] + cm[2] * g_cfgSide - cm[6] * g_cfgBack + cm[10] * g_cfgUp;
 
-    // Sin cono aparte: TODO el parlante late con el bajo (sale y entra con los golpes).
-    if (!cmx)
-    {
-        int ax0 = (int)g_cfgAxis;
-        float d0 = g_spkBass * g_cfgPush;
-        sm[12] += cm[ax0 * 4 + 0] * d0;
-        sm[13] += cm[ax0 * 4 + 1] * d0;
-        sm[14] += cm[ax0 * 4 + 2] * d0;
-    }
-
     SpkSyncWorld(g_spkFrame, "marco", sm);
     SpkEnsureRw(g_spkFrame, "marco");
     SpkUpdate(g_spkFrame.e);
 
+    // ---- 5) El CONO es lo unico que se mueve con el bajo ----
     if (cmx)
     {
         // Misma orientacion y tamano que el marco.
@@ -530,7 +523,7 @@ static void SpeakerTick()
         SpkUpdate(g_spkCone.e);
     }
 
-    // ---- 5) Diagnostico: una linea por segundo aprox ----
+    // ---- 6) Diagnostico: una linea por segundo aprox ----
     if (++g_spkLogCnt >= 60)
     {
         g_spkLogCnt = 0;
