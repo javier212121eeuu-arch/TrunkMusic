@@ -2,16 +2,17 @@
 // Se incluye en main.cpp DESPUES de radio.h (usa FindGameSym, Log, g_eq, g_mtx, Track...).
 // Ajustes en TrunkMusicSpeaker.cfg (carpeta del juego), sin recompilar.
 //   modelo_cono = numero (ID) del objeto de GTA que reemplazaste con el cono. 0 = sin cono.
+// v2: ya NO lee el carro cuando estas a pie (evita el cierre del juego) y el cono late con los golpes del bajo.
 #pragma once
 
 #include <cmath>
 #include <cstdint>
 
 // ---------------- AJUSTES FIJOS ----------------
-static const int   kSpkModel   = 2006;   // modelo del marco (cr_safe_dial)
-static const float kSpkBassMin = 0.70f;  // abajo de este nivel de bajo no vibra
-static const int   kSpkBands   = 3;      // bandas de g_eq usadas como "bajo"
-static const float kSpkReAdd   = 6.0f;   // metros antes de re-registrarlo en el mundo
+static const int   kSpkModel    = 2006;   // modelo del marco (cr_safe_dial)
+static const float kSpkBeatGain = 4.0f;   // sensibilidad del golpe (sube = vibra mas)
+static const int   kSpkBands    = 3;      // bandas de g_eq usadas como "bajo"
+static const float kSpkReAdd    = 6.0f;   // metros antes de re-registrarlo en el mundo
 // -----------------------------------------------
 
 // Valores ajustables (se leen de TrunkMusicSpeaker.cfg)
@@ -64,9 +65,14 @@ static SpkObj g_spkCone;    // cono
 static bool  g_spkSymTried = false;
 static bool  g_spkSymOk = false;
 static float g_spkBass = 0.0f;
+static float g_spkAvg = 0.0f;
 static float g_spkPeak = 0.0f;
 static int   g_spkLogCnt = 0;
 static bool  g_spkFrameLogged = false;
+
+// Copia de la ultima matriz del carro (para no leer el carro cuando estas a pie).
+static float g_cmCopy[16];
+static bool  g_cmValid = false;
 
 // ---------------- ARCHIVO DE AJUSTES ----------------
 static void SpkWriteDefaultCfg(const char* path)
@@ -334,8 +340,8 @@ static void SpeakerTick()
     }
 
     // ---- 1) Nivel de bajo ----
+    // El carro SOLO se lee mientras vas dentro (a pie el puntero puede estar muerto).
     void* veh = nullptr;
-    float target = 0.0f;
     float raw = 0.0f;
 
     {
@@ -344,7 +350,7 @@ static void SpeakerTick()
 
         if (a && !a->dead && a->veh)
         {
-            veh = a->veh;
+            if (g_active) veh = a->veh;
 
             if (!a->paused && !g_gamePaused.load())
             {
@@ -352,22 +358,22 @@ static void SpeakerTick()
                 for (int i = 0; i < kSpkBands; i++)
                     s += g_eq[i].load();
                 raw = s / (float)kSpkBands;
-                target = raw;
             }
         }
     }
 
-    if (!std::isfinite(raw)) { raw = 0.0f; target = 0.0f; }
+    if (!std::isfinite(raw)) raw = 0.0f;
     if (!std::isfinite(g_spkBass)) g_spkBass = 0.0f;
-
     if (raw > g_spkPeak) g_spkPeak = raw;
 
-    target = (target - kSpkBassMin) / (1.0f - kSpkBassMin);
+    // Solo vibra con los GOLPES: lo que sube por encima del promedio lento.
+    g_spkAvg += 0.02f * (raw - g_spkAvg);
+    float target = (raw - g_spkAvg) * kSpkBeatGain;
     if (target < 0.0f) target = 0.0f;
     if (target > 1.0f) target = 1.0f;
 
     // Sube rapido, baja lento: se siente el golpe del bajo.
-    g_spkBass += (target > g_spkBass ? 0.6f : 0.15f) * (target - g_spkBass);
+    g_spkBass += (target > g_spkBass ? 0.7f : 0.25f) * (target - g_spkBass);
 
     // ---- 2) Crear el marco una sola vez ----
     if (!g_spkFrame.e && veh && !g_spkFrame.tried)
@@ -383,7 +389,7 @@ static void SpeakerTick()
     }
 
     // ---- 2b) Crear el cono (si pusiste modelo_cono en el cfg) ----
-    if (g_spkFrame.e && veh && !g_spkCone.tried && g_cfgConeModel > 0)
+    if (g_spkFrame.e && !g_spkCone.tried && g_cfgConeModel > 0 && s_spkReq)
     {
         if (g_cfgConeModel == kSpkModel)
         {
@@ -419,10 +425,26 @@ static void SpeakerTick()
         }
     }
 
-    // ---- 3) Sin carro: esconder todo bajo el mapa ----
-    float* cm = veh ? SpkMat(veh) : nullptr;
+    // ---- 3) Matriz del carro: se guarda una copia mientras vas dentro ----
+    if (veh)
+    {
+        float* p = SpkMat(veh);
+        if (p)
+        {
+            bool ok = true;
+            for (int i = 0; i < 15; i++)
+                if (!std::isfinite(p[i])) { ok = false; break; }
 
-    if (!cm)
+            if (ok)
+            {
+                for (int i = 0; i < 16; i++) g_cmCopy[i] = p[i];
+                g_cmValid = true;
+            }
+        }
+    }
+
+    // Sin copia todavia: esconder bajo el mapa.
+    if (!g_cmValid)
     {
         sm[14] = -100.0f;
         SpkUpdate(g_spkFrame.e);
@@ -433,6 +455,8 @@ static void SpeakerTick()
         }
         return;
     }
+
+    const float* cm = g_cmCopy;   // a pie se usa la ultima posicion conocida
 
     // ---- 4) Seguir la cajuela: el marco quieto, el cono se mueve con el bajo ----
     float s = g_cfgSize;
@@ -470,9 +494,9 @@ static void SpeakerTick()
         for (int i = 0; i < 3; i++)
         {
             cmx[12 + i] = sm[12 + i]
-                        + cm[i]      * g_cfgConeSide
-                        - cm[4 + i]  * g_cfgConeBack
-                        + cm[8 + i]  * g_cfgConeUp
+                        + cm[i]          * g_cfgConeSide
+                        - cm[4 + i]      * g_cfgConeBack
+                        + cm[8 + i]      * g_cfgConeUp
                         + cm[ax * 4 + i] * d;
         }
 
