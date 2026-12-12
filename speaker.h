@@ -1,35 +1,36 @@
-// speaker.h v5 - Parlante en DOS modelos: marco FIJO (modelo 2006) + cono aparte que vibra con el bajo.
+// speaker.h v6 - VARIOS parlantes con nombre. Cada uno = marco fijo + cono que late con el bajo.
 // Se incluye en main.cpp DESPUES de radio.h (usa FindGameSym, Log, g_eq, g_mtx, Track...).
-// Ajustes en TrunkMusicSpeaker2.cfg (carpeta del juego), sin recompilar.
-//   modelo_cono = numero (ID) del objeto de GTA que reemplazaste con el cono. 0 = sin cono.
-// v5: el marco NUNCA se mueve con el bajo (solo el cono). La senal del bajo se auto-normaliza
-//     (antes estaba saturada y casi no se notaba). Cfg nuevo (TrunkMusicSpeaker2.cfg) con empuje 0.12.
+//
+// Ajustes en TrunkMusicSpeakers.cfg (carpeta del juego), se relee solo cada par de segundos.
+// Cada parlante es una seccion con su nombre:
+//
+//   [cajon_izq]
+//   carro=0          modelo del VEHICULO donde aparece (0 = en cualquier carro)
+//   marco=2006       ID del objeto del marco (fijo)
+//   cono=2940        ID del objeto del cono (late). 0 = sin cono
+//   lado=-0.4        + derecha, - izquierda (metros)
+//   atras=1.8        metros detras del centro del carro
+//   altura=0.6       metros hacia arriba
+//   tamano=1.0
+//   empuje=0.12      metros que se mueve el cono con el bajo
+//   eje=1            0 = lado, 1 = adelante/atras, 2 = arriba/abajo
+//   cono_lado=0  cono_atras=0  cono_altura=0   (ajuste fino del cono)
+//
+// El marco NUNCA se mueve. Solo late el cono.
 #pragma once
 
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 
 // ---------------- AJUSTES FIJOS ----------------
-static const int   kSpkModel    = 2006;   // modelo del marco (cr_safe_dial)
 static const float kSpkBeatGain = 1.3f;   // sensibilidad del golpe (sube = vibra mas)
 static const int   kSpkBands    = 3;      // bandas de g_eq usadas como "bajo"
-static const bool  kSpkEnabled  = true;   // false = apaga TODO el parlante (para descartar fallos)
+static const bool  kSpkEnabled  = true;   // false = apaga TODO el parlante
 static const float kSpkReAdd    = 6.0f;   // metros antes de re-registrarlo en el mundo
+static const int   kSpkMax      = 8;      // maximo de parlantes
+static const int   kVehModelOff = 0x2E;   // offset del ID de modelo en CEntity (64 bits)
 // -----------------------------------------------
-
-// Valores ajustables (se leen de TrunkMusicSpeaker2.cfg)
-static float g_cfgSide  = 0.0f;   // lado: + derecha, - izquierda (metros)
-static float g_cfgBack  = 1.8f;   // atras: metros detras del centro del carro
-static float g_cfgUp    = 0.60f;  // altura: metros hacia arriba
-static float g_cfgSize  = 1.0f;   // tamano: 1.0 = normal
-static float g_cfgPush  = 0.12f;  // empuje: metros que se mueve el CONO con el bajo (puede ser negativo)
-static float g_cfgAxis  = 1.0f;   // eje del empuje: 0 = lado, 1 = adelante/atras, 2 = arriba/abajo
-static int   g_cfgTimer = 0;
-
-static int   g_cfgConeModel = 0;     // ID del objeto del cono (0 = sin cono)
-static float g_cfgConeSide  = 0.0f;  // ajuste fino del cono respecto al marco (metros)
-static float g_cfgConeBack  = 0.0f;
-static float g_cfgConeUp    = 0.0f;
 
 typedef void  (*FnSpkReq)(int, int);
 typedef void  (*FnSpkLoad)(bool);
@@ -46,6 +47,18 @@ static FnSpkRW     s_spkRWMat = nullptr;
 static FnSpkRW     s_spkRWFrame = nullptr;
 static FnSpkRW     s_spkCreateRw = nullptr;
 
+// Ajustes de UN parlante (una seccion del cfg).
+struct SpkParams
+{
+    char  name[32] = "";
+    int   carro = 0;
+    int   marco = 2006;
+    int   cono = 0;
+    float side = 0.0f, back = 1.8f, up = 0.6f, size = 1.0f;
+    float push = 0.12f, axis = 1.0f;
+    float cSide = 0.0f, cBack = 0.0f, cUp = 0.0f;
+};
+
 // Un objeto del parlante (el marco o el cono).
 struct SpkObj
 {
@@ -61,82 +74,211 @@ struct SpkObj
     int   reAddCnt = 0;
 };
 
-static SpkObj g_spkFrame;   // marco (siempre quieto)
-static SpkObj g_spkCone;    // cono (el unico que late)
+struct SpkSlot
+{
+    SpkParams p;
+    SpkObj    frame;
+    SpkObj    cone;
+    bool      seen = false;        // sigue existiendo en el cfg
+    bool      noConeLogged = false;
+};
+
+static SpkSlot g_spk[kSpkMax];
+static int     g_spkCount = 0;
 
 static bool  g_spkSymTried = false;
 static bool  g_spkSymOk = false;
 static float g_spkBass = 0.0f;
 static float g_spkAvg = 0.0f;
-static float g_spkHi = 0.0f;     // maximo lento (para normalizar el bajo)
+static float g_spkHi = 0.0f;
 static float g_spkPeak = 0.0f;
 static int   g_spkLogCnt = 0;
 static bool  g_spkFrameLogged = false;
-static bool  g_spkConeWarned = false;
+static int   g_cfgTimer = 0;
+static int   g_spkCarModel = -1;
 
 // Copia de la ultima matriz del carro (para no leer el carro cuando estas a pie).
 static float g_cmCopy[16];
 static bool  g_cmValid = false;
 
 // ---------------- ARCHIVO DE AJUSTES ----------------
-static void SpkWriteDefaultCfg(const char* path)
+static void SpkSanitize(SpkParams& p)
+{
+    if (p.size < 0.1f) p.size = 0.1f;
+    if (p.size > 5.0f) p.size = 5.0f;
+    if (p.push < -1.0f) p.push = -1.0f;
+    if (p.push > 1.0f) p.push = 1.0f;
+    if (p.axis < 0.5f) p.axis = 0.0f;
+    else if (p.axis < 1.5f) p.axis = 1.0f;
+    else p.axis = 2.0f;
+    if (p.marco < 0 || p.marco > 20000) p.marco = 0;
+    if (p.cono < 0 || p.cono > 20000) p.cono = 0;
+    if (p.carro < 0 || p.carro > 20000) p.carro = 0;
+}
+
+// Lee el cfg nuevo. Devuelve cuantas secciones leyo, o -1 si el archivo no existe.
+static int SpkParseFile(const char* path, SpkParams* out, int maxN)
+{
+    FILE* f = fopen(path, "r");
+    if (!f) return -1;
+
+    int n = 0;
+    bool have = false;
+    char line[200];
+
+    while (fgets(line, sizeof(line), f))
+    {
+        char* p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p || *p == '#' || *p == ';' || *p == '\n' || *p == '\r') continue;
+
+        if (*p == '[')
+        {
+            char* e = strchr(p, ']');
+            if (!e) continue;
+            *e = 0;
+            if (n >= maxN) { have = false; continue; }
+            out[n] = SpkParams();
+            strncpy(out[n].name, p + 1, sizeof(out[n].name) - 1);
+            out[n].name[sizeof(out[n].name) - 1] = 0;
+            n++;
+            have = true;
+            continue;
+        }
+
+        if (!have) continue;
+
+        char* eq = strchr(p, '=');
+        if (!eq) continue;
+        *eq = 0;
+        for (char* k = eq - 1; k >= p && (*k == ' ' || *k == '\t'); k--) *k = 0;
+
+        float v = (float)atof(eq + 1);
+        if (!std::isfinite(v)) continue;
+
+        SpkParams& s = out[n - 1];
+        if      (!strcmp(p, "carro"))       s.carro = (int)v;
+        else if (!strcmp(p, "marco"))       s.marco = (int)v;
+        else if (!strcmp(p, "cono"))        s.cono = (int)v;
+        else if (!strcmp(p, "lado"))        s.side = v;
+        else if (!strcmp(p, "atras"))       s.back = v;
+        else if (!strcmp(p, "altura"))      s.up = v;
+        else if (!strcmp(p, "tamano"))      s.size = v;
+        else if (!strcmp(p, "empuje"))      s.push = v;
+        else if (!strcmp(p, "eje"))         s.axis = v;
+        else if (!strcmp(p, "cono_lado"))   s.cSide = v;
+        else if (!strcmp(p, "cono_atras"))  s.cBack = v;
+        else if (!strcmp(p, "cono_altura")) s.cUp = v;
+    }
+
+    fclose(f);
+    return n;
+}
+
+// Si existe el cfg viejo (TrunkMusicSpeaker2.cfg), se aprovechan sus valores.
+static void SpkMigrateOld(SpkParams& d)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/TrunkMusicSpeaker2.cfg", kBaseDir);
+    FILE* f = fopen(path, "r");
+    if (!f) { d.cono = 2940; return; }
+
+    char key[48];
+    float v;
+    while (fscanf(f, " %47[^=\n]=%f", key, &v) == 2)
+    {
+        if (!std::isfinite(v)) continue;
+        if      (!strcmp(key, "lado"))        d.side = v;
+        else if (!strcmp(key, "atras"))       d.back = v;
+        else if (!strcmp(key, "altura"))      d.up = v;
+        else if (!strcmp(key, "tamano"))      d.size = v;
+        else if (!strcmp(key, "empuje"))      d.push = v;
+        else if (!strcmp(key, "eje"))         d.axis = v;
+        else if (!strcmp(key, "modelo_cono")) d.cono = (int)v;
+        else if (!strcmp(key, "cono_lado"))   d.cSide = v;
+        else if (!strcmp(key, "cono_atras"))  d.cBack = v;
+        else if (!strcmp(key, "cono_altura")) d.cUp = v;
+    }
+    fclose(f);
+}
+
+static void SpkWriteDefaultCfg(const char* path, const SpkParams& d)
 {
     FILE* f = fopen(path, "w");
     if (!f) return;
-    fprintf(f, "lado=%.2f\n", g_cfgSide);
-    fprintf(f, "atras=%.2f\n", g_cfgBack);
-    fprintf(f, "altura=%.2f\n", g_cfgUp);
-    fprintf(f, "tamano=%.2f\n", g_cfgSize);
-    fprintf(f, "empuje=%.3f\n", g_cfgPush);
-    fprintf(f, "eje=%.0f\n", g_cfgAxis);
-    fprintf(f, "modelo_cono=%d\n", g_cfgConeModel);
-    fprintf(f, "cono_lado=%.2f\n", g_cfgConeSide);
-    fprintf(f, "cono_atras=%.2f\n", g_cfgConeBack);
-    fprintf(f, "cono_altura=%.2f\n", g_cfgConeUp);
+
+    fprintf(f, "# Cada [nombre] es un parlante. Copia el bloque y cambia el nombre para agregar otro (maximo %d).\n", kSpkMax);
+    fprintf(f, "# carro = modelo del vehiculo (0 = cualquier carro). marco/cono = ID de los objetos.\n");
+    fprintf(f, "# Para otro parlante igual, repite marco y cono y cambia lado/atras/altura.\n\n");
+    fprintf(f, "[%s]\n", d.name);
+    fprintf(f, "carro=%d\n", d.carro);
+    fprintf(f, "marco=%d\n", d.marco);
+    fprintf(f, "cono=%d\n", d.cono);
+    fprintf(f, "lado=%.2f\n", d.side);
+    fprintf(f, "atras=%.2f\n", d.back);
+    fprintf(f, "altura=%.2f\n", d.up);
+    fprintf(f, "tamano=%.2f\n", d.size);
+    fprintf(f, "empuje=%.3f\n", d.push);
+    fprintf(f, "eje=%.0f\n", d.axis);
+    fprintf(f, "cono_lado=%.2f\n", d.cSide);
+    fprintf(f, "cono_atras=%.2f\n", d.cBack);
+    fprintf(f, "cono_altura=%.2f\n", d.cUp);
     fclose(f);
 }
 
 static void SpkLoadCfg()
 {
     char path[512];
-    snprintf(path, sizeof(path), "%s/TrunkMusicSpeaker2.cfg", kBaseDir);
+    snprintf(path, sizeof(path), "%s/TrunkMusicSpeakers.cfg", kBaseDir);
 
-    FILE* f = fopen(path, "r");
-    if (!f)
+    SpkParams tmp[kSpkMax];
+    int n = SpkParseFile(path, tmp, kSpkMax);
+
+    if (n < 0)
     {
-        SpkWriteDefaultCfg(path);
-        return;
+        SpkParams d;
+        strcpy(d.name, "parlante");
+        SpkMigrateOld(d);
+        SpkSanitize(d);
+        SpkWriteDefaultCfg(path, d);
+        Log("SPK: creado TrunkMusicSpeakers.cfg con el parlante 'parlante'.");
+        tmp[0] = d;
+        n = 1;
     }
 
-    char key[48];
-    float v;
+    for (int j = 0; j < g_spkCount; j++) g_spk[j].seen = false;
 
-    while (fscanf(f, " %47[^=\n]=%f", key, &v) == 2)
+    for (int i = 0; i < n; i++)
     {
-        if (!std::isfinite(v)) continue;
-        if      (!strcmp(key, "lado"))        g_cfgSide = v;
-        else if (!strcmp(key, "atras"))       g_cfgBack = v;
-        else if (!strcmp(key, "altura"))      g_cfgUp = v;
-        else if (!strcmp(key, "tamano"))      g_cfgSize = v;
-        else if (!strcmp(key, "empuje"))      g_cfgPush = v;
-        else if (!strcmp(key, "eje"))         g_cfgAxis = v;
-        else if (!strcmp(key, "modelo_cono")) g_cfgConeModel = (int)v;
-        else if (!strcmp(key, "cono_lado"))   g_cfgConeSide = v;
-        else if (!strcmp(key, "cono_atras"))  g_cfgConeBack = v;
-        else if (!strcmp(key, "cono_altura")) g_cfgConeUp = v;
-    }
-    fclose(f);
+        SpkSanitize(tmp[i]);
 
-    if (g_cfgSize < 0.1f) g_cfgSize = 0.1f;
-    if (g_cfgSize > 5.0f) g_cfgSize = 5.0f;
-    if (g_cfgPush < -1.0f) g_cfgPush = -1.0f;
-    if (g_cfgPush > 1.0f) g_cfgPush = 1.0f;
-    if (g_cfgAxis < 0.5f) g_cfgAxis = 0.0f;
-    else if (g_cfgAxis < 1.5f) g_cfgAxis = 1.0f;
-    else g_cfgAxis = 2.0f;
-    if (g_cfgConeModel < 0 || g_cfgConeModel > 20000) g_cfgConeModel = 0;
+        int found = -1;
+        for (int j = 0; j < g_spkCount; j++)
+            if (!strcmp(g_spk[j].p.name, tmp[i].name)) { found = j; break; }
+
+        if (found >= 0)
+        {
+            SpkSlot& s = g_spk[found];
+            int keepM = s.p.marco, keepC = s.p.cono;
+            s.p = tmp[i];
+            if (s.frame.tried) s.p.marco = keepM;   // los modelos ya creados no cambian en vivo
+            if (s.cone.tried)  s.p.cono = keepC;
+            s.seen = true;
+        }
+        else if (g_spkCount < kSpkMax)
+        {
+            SpkSlot& s = g_spk[g_spkCount++];
+            s.p = tmp[i];
+            s.seen = true;
+            char b[100];
+            snprintf(b, sizeof(b), "SPK: parlante '%s' agregado (marco %d, cono %d, carro %d).",
+                     s.p.name, s.p.marco, s.p.cono, s.p.carro);
+            Log(b);
+        }
+    }
 }
 
+// ---------------- ACCESO A LA ENTIDAD ----------------
 // CPlaceable: vtable (puntero) + CSimpleTransform (16 bytes) + CMatrix* .
 static float* SpkMat(void* e)
 {
@@ -147,6 +289,13 @@ static float* SpkMat(void* e)
 static void* SpkRwObj(void* e)
 {
     return *(void**)((char*)e + 2 * sizeof(void*) + 16);
+}
+
+// ID de modelo del vehiculo (400-611) o -1 si no parece valido.
+static int SpkVehModel(void* veh)
+{
+    uint16_t m = *(uint16_t*)((char*)veh + kVehModelOff);
+    return (m >= 400 && m <= 611) ? (int)m : -1;
 }
 
 // Copia la matriz del objeto al "frame" raiz del modelo 3D.
@@ -207,8 +356,7 @@ static void SpkSyncWorld(SpkObj& o, const char* tag, float* m)
     float dx = x - o.addX, dy = y - o.addY, dz = z - o.addZ;
     if (dx * dx + dy * dy + dz * dz < kSpkReAdd * kSpkReAdd) return;
 
-    // IMPORTANTE: quitarlo del mundo con su posicion VIEJA (si no, queda enganchado
-    // en el sector viejo y el juego se cierra despues).
+    // IMPORTANTE: quitarlo del mundo con su posicion VIEJA.
     m[12] = o.addX; m[13] = o.addY; m[14] = o.addZ;
     if (s_spkRemove) s_spkRemove(o.e);
     m[12] = x; m[13] = y; m[14] = z;
@@ -225,7 +373,7 @@ static void SpkSyncWorld(SpkObj& o, const char* tag, float* m)
 
     if (++o.reAddCnt <= 3)
     {
-        char b[100];
+        char b[120];
         snprintf(b, sizeof(b), "SPK: %s re-registrado en el mundo (el carro se movio).", tag);
         Log(b);
     }
@@ -236,7 +384,7 @@ static void SpkEnsureRw(SpkObj& o, const char* tag)
 {
     if (!o.e || o.rwOk) return;
 
-    char b[140];
+    char b[160];
 
     if (SpkRwObj(o.e))
     {
@@ -312,7 +460,7 @@ static void SpkCreateObj(SpkObj& o, const char* tag)
     s_spkLoad(false);
     o.e = s_spkCreate(o.model, false);
 
-    char b[140];
+    char b[160];
     if (!o.e)
     {
         snprintf(b, sizeof(b), "SPK: %s (modelo %d): CObject::Create devolvio null.", tag, o.model);
@@ -325,15 +473,127 @@ static void SpkCreateObj(SpkObj& o, const char* tag)
     Log(b);
 }
 
+// Procesa UN parlante. vis=false lo manda bajo el mapa (otro carro o quitado del cfg).
 // CMatrix: right en [0..2], adelante en [4..6], arriba en [8..10], posicion en [12..14]
+static void SpkTickSlot(SpkSlot& s, const float* cm, bool vis, bool haveVeh)
+{
+    SpkParams& p = s.p;
+    if (p.marco <= 0) return;
+
+    char tagF[48], tagC[48];
+    snprintf(tagF, sizeof(tagF), "%s/marco", p.name);
+    snprintf(tagC, sizeof(tagC), "%s/cono", p.name);
+
+    // ---- Crear el marco una sola vez ----
+    if (!s.frame.e && vis && haveVeh && !s.frame.tried)
+    {
+        if (!SpkResolve())
+        {
+            s.frame.tried = true;
+            return;
+        }
+        s.frame.model = p.marco;
+        SpkCreateObj(s.frame, tagF);
+    }
+
+    // ---- Crear el cono una sola vez ----
+    if (s.frame.e && !s.cone.tried && p.cono > 0 && s_spkReq)
+    {
+        if (p.cono == p.marco)
+        {
+            s.cone.tried = true;
+            Log(std::string("SPK: ") + p.name + ": cono no puede ser igual al marco.");
+        }
+        else
+        {
+            s.cone.model = p.cono;
+            SpkCreateObj(s.cone, tagC);
+        }
+    }
+
+    if (s.frame.e && p.cono <= 0 && !s.noConeLogged)
+    {
+        s.noConeLogged = true;
+        Log(std::string("SPK: ") + p.name + ": cono=0 -> solo marco, nada late.");
+    }
+
+    if (!s.frame.e || s.frame.noMat) return;
+
+    float* sm = SpkMat(s.frame.e);
+    if (!sm)
+    {
+        s.frame.noMat = true;
+        Log(std::string("SPK: ") + p.name + ": el marco no tiene matriz.");
+        return;
+    }
+
+    float* cmx = nullptr;
+    if (s.cone.e && !s.cone.noMat)
+    {
+        cmx = SpkMat(s.cone.e);
+        if (!cmx)
+        {
+            s.cone.noMat = true;
+            Log(std::string("SPK: ") + p.name + ": el cono no tiene matriz.");
+        }
+    }
+
+    // ---- El MARCO sigue la cajuela y se queda QUIETO ----
+    float sc = p.size;
+    if (!std::isfinite(sc) || sc < 0.05f) sc = 1.0f;
+
+    for (int i = 0; i < 3; i++)
+    {
+        sm[i]     = cm[i] * sc;
+        sm[4 + i] = cm[4 + i] * sc;
+        sm[8 + i] = cm[8 + i] * sc;
+    }
+
+    sm[12] = cm[12] + cm[0] * p.side - cm[4] * p.back + cm[8] * p.up;
+    sm[13] = cm[13] + cm[1] * p.side - cm[5] * p.back + cm[9] * p.up;
+    sm[14] = cm[14] + cm[2] * p.side - cm[6] * p.back + cm[10] * p.up;
+    if (!vis) sm[14] -= 100.0f;
+
+    SpkSyncWorld(s.frame, tagF, sm);
+    SpkEnsureRw(s.frame, tagF);
+    SpkUpdate(s.frame.e);
+
+    // ---- El CONO es lo unico que se mueve con el bajo ----
+    if (cmx)
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            cmx[i]     = sm[i];
+            cmx[4 + i] = sm[4 + i];
+            cmx[8 + i] = sm[8 + i];
+        }
+
+        int ax = (int)p.axis;
+        float d = vis ? g_spkBass * p.push : 0.0f;
+
+        for (int i = 0; i < 3; i++)
+        {
+            cmx[12 + i] = sm[12 + i]
+                        + cm[i]          * p.cSide
+                        - cm[4 + i]      * p.cBack
+                        + cm[8 + i]      * p.cUp
+                        + cm[ax * 4 + i] * d;
+        }
+
+        SpkSyncWorld(s.cone, tagC, cmx);
+        SpkEnsureRw(s.cone, tagC);
+        SpkUpdate(s.cone.e);
+    }
+}
+
 static void SpeakerTick()
 {
     static bool verLogged = false;
     if (!verLogged)
     {
         verLogged = true;
-        Log(kSpkEnabled ? "SPK: version v5 activa (marco quieto, solo late el cono)."
-                        : "SPK: version v5 APAGADA (kSpkEnabled=false).");
+        Log(kSpkEnabled ? "SPK: version v6 activa (varios parlantes, solo late el cono)."
+                        : "SPK: version v6 APAGADA (kSpkEnabled=false).");
     }
     if (!kSpkEnabled) return;
 
@@ -343,8 +603,7 @@ static void SpeakerTick()
         SpkLoadCfg();
     }
 
-    // ---- 1) Nivel de bajo ----
-    // El carro SOLO se lee mientras vas dentro (a pie el puntero puede estar muerto).
+    // ---- 1) Nivel de bajo (viene del reproductor real) ----
     void* veh = nullptr;
     float raw = 0.0f;
 
@@ -358,10 +617,10 @@ static void SpeakerTick()
 
             if (!a->paused && !g_gamePaused.load())
             {
-                float s = 0.0f;
+                float sum = 0.0f;
                 for (int i = 0; i < kSpkBands; i++)
-                    s += g_eq[i].load();
-                raw = s / (float)kSpkBands;
+                    sum += g_eq[i].load();
+                raw = sum / (float)kSpkBands;
             }
         }
     }
@@ -370,8 +629,7 @@ static void SpeakerTick()
     if (!std::isfinite(g_spkBass)) g_spkBass = 0.0f;
     if (raw > g_spkPeak) g_spkPeak = raw;
 
-    // Promedio lento y maximo lento: el golpe se mide dentro de ESE rango,
-    // asi aunque el bajo este siempre alto (0.8-0.95) igual se nota la diferencia.
+    // Se mide el golpe dentro del rango real de la cancion (promedio lento y maximo lento).
     g_spkAvg += 0.02f * (raw - g_spkAvg);
     if (raw > g_spkHi) g_spkHi = raw;
     else               g_spkHi += 0.004f * (raw - g_spkHi);
@@ -383,68 +641,22 @@ static void SpeakerTick()
     if (!std::isfinite(target) || target < 0.0f) target = 0.0f;
     if (target > 1.0f) target = 1.0f;
 
-    // Sube rapido, baja lento: se siente el golpe del bajo.
     g_spkBass += (target > g_spkBass ? 0.7f : 0.25f) * (target - g_spkBass);
 
-    // ---- 2) Crear el marco una sola vez ----
-    if (!g_spkFrame.e && veh && !g_spkFrame.tried)
-    {
-        if (!SpkResolve())
-        {
-            g_spkFrame.tried = true;
-            return;
-        }
+    if (g_spkCount == 0) return;
 
-        g_spkFrame.model = kSpkModel;
-        SpkCreateObj(g_spkFrame, "marco");
-    }
-
-    // ---- 2b) Crear el cono (si pusiste modelo_cono en el cfg) ----
-    if (g_spkFrame.e && !g_spkCone.tried && g_cfgConeModel > 0 && s_spkReq)
-    {
-        if (g_cfgConeModel == kSpkModel)
-        {
-            g_spkCone.tried = true;
-            Log("SPK: modelo_cono no puede ser igual al del marco.");
-        }
-        else
-        {
-            g_spkCone.model = g_cfgConeModel;
-            SpkCreateObj(g_spkCone, "cono");
-        }
-    }
-
-    if (g_spkFrame.e && g_cfgConeModel <= 0 && !g_spkConeWarned)
-    {
-        g_spkConeWarned = true;
-        Log("SPK: modelo_cono=0 en TrunkMusicSpeaker2.cfg -> no hay cono, nada late. Pon el ID del cono.");
-    }
-
-    if (!g_spkFrame.e || g_spkFrame.noMat)
-        return;
-
-    float* sm = SpkMat(g_spkFrame.e);
-    if (!sm)
-    {
-        g_spkFrame.noMat = true;
-        Log("SPK: el marco no tiene matriz (offset a verificar).");
-        return;
-    }
-
-    float* cmx = nullptr;   // matriz del cono
-    if (g_spkCone.e && !g_spkCone.noMat)
-    {
-        cmx = SpkMat(g_spkCone.e);
-        if (!cmx)
-        {
-            g_spkCone.noMat = true;
-            Log("SPK: el cono no tiene matriz (offset a verificar).");
-        }
-    }
-
-    // ---- 3) Matriz del carro: se guarda una copia mientras vas dentro ----
+    // ---- 2) Matriz y modelo del carro (solo mientras vas dentro) ----
     if (veh)
     {
+        int m = SpkVehModel(veh);
+        if (m != g_spkCarModel)
+        {
+            g_spkCarModel = m;
+            char b[80];
+            snprintf(b, sizeof(b), "SPK: carro modelo=%d", m);
+            Log(b);
+        }
+
         float* p = SpkMat(veh);
         if (p)
         {
@@ -460,80 +672,31 @@ static void SpeakerTick()
         }
     }
 
-    // Sin copia todavia: esconder bajo el mapa.
-    if (!g_cmValid)
+    if (!g_cmValid) return;
+
+    // ---- 3) Cada parlante ----
+    bool logNow = (++g_spkLogCnt >= 60);
+    if (logNow) g_spkLogCnt = 0;
+
+    for (int i = 0; i < g_spkCount; i++)
     {
-        sm[14] = -100.0f;
-        SpkUpdate(g_spkFrame.e);
-        if (cmx)
+        SpkSlot& s = g_spk[i];
+
+        bool vis = s.seen && (s.p.carro == 0 || s.p.carro == g_spkCarModel);
+        SpkTickSlot(s, g_cmCopy, vis, veh != nullptr);
+
+        if (logNow && vis && s.frame.e)
         {
-            cmx[14] = -100.0f;
-            SpkUpdate(g_spkCone.e);
+            float* sm = SpkMat(s.frame.e);
+            char b[220];
+            snprintf(b, sizeof(b), "SPK[%s]: bajo=%.2f pico=%.2f vibra=%.2f marco3d=%d cono3d=%d pos=%.1f,%.1f,%.1f",
+                     s.p.name, raw, g_spkPeak, g_spkBass,
+                     SpkRwObj(s.frame.e) ? 1 : 0,
+                     (s.cone.e && SpkRwObj(s.cone.e)) ? 1 : 0,
+                     sm ? sm[12] : 0.0f, sm ? sm[13] : 0.0f, sm ? sm[14] : 0.0f);
+            Log(b);
         }
-        return;
     }
 
-    const float* cm = g_cmCopy;   // a pie se usa la ultima posicion conocida
-
-    // ---- 4) El MARCO sigue la cajuela y se queda QUIETO (nunca late) ----
-    float s = g_cfgSize;
-    if (!std::isfinite(s) || s < 0.05f) s = 1.0f;
-
-    for (int i = 0; i < 3; i++)
-    {
-        sm[i]     = cm[i] * s;
-        sm[4 + i] = cm[4 + i] * s;
-        sm[8 + i] = cm[8 + i] * s;
-    }
-
-    sm[12] = cm[12] + cm[0] * g_cfgSide - cm[4] * g_cfgBack + cm[8] * g_cfgUp;
-    sm[13] = cm[13] + cm[1] * g_cfgSide - cm[5] * g_cfgBack + cm[9] * g_cfgUp;
-    sm[14] = cm[14] + cm[2] * g_cfgSide - cm[6] * g_cfgBack + cm[10] * g_cfgUp;
-
-    SpkSyncWorld(g_spkFrame, "marco", sm);
-    SpkEnsureRw(g_spkFrame, "marco");
-    SpkUpdate(g_spkFrame.e);
-
-    // ---- 5) El CONO es lo unico que se mueve con el bajo ----
-    if (cmx)
-    {
-        // Misma orientacion y tamano que el marco.
-        for (int i = 0; i < 3; i++)
-        {
-            cmx[i]     = sm[i];
-            cmx[4 + i] = sm[4 + i];
-            cmx[8 + i] = sm[8 + i];
-        }
-
-        // Empuje del cono con el bajo (metros, sobre el eje elegido del carro).
-        int ax = (int)g_cfgAxis;
-        float d = g_spkBass * g_cfgPush;
-
-        for (int i = 0; i < 3; i++)
-        {
-            cmx[12 + i] = sm[12 + i]
-                        + cm[i]          * g_cfgConeSide
-                        - cm[4 + i]      * g_cfgConeBack
-                        + cm[8 + i]      * g_cfgConeUp
-                        + cm[ax * 4 + i] * d;
-        }
-
-        SpkSyncWorld(g_spkCone, "cono", cmx);
-        SpkEnsureRw(g_spkCone, "cono");
-        SpkUpdate(g_spkCone.e);
-    }
-
-    // ---- 6) Diagnostico: una linea por segundo aprox ----
-    if (++g_spkLogCnt >= 60)
-    {
-        g_spkLogCnt = 0;
-        char b[200];
-        snprintf(b, sizeof(b), "SPK: bajo=%.2f pico=%.2f vibra=%.2f marco3d=%d cono3d=%d pos=%.1f,%.1f,%.1f",
-                 raw, g_spkPeak, g_spkBass,
-                 SpkRwObj(g_spkFrame.e) ? 1 : 0,
-                 (g_spkCone.e && SpkRwObj(g_spkCone.e)) ? 1 : 0,
-                 sm[12], sm[13], sm[14]);
-        Log(b);
-        g_spkPeak = 0.0f;
-    }
+    if (logNow) g_spkPeak = 0.0f;
 }
