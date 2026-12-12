@@ -2,7 +2,7 @@
 // Se incluye en main.cpp DESPUES de radio.h (usa FindGameSym, Log, g_eq, g_mtx, Track...).
 // Ajustes en TrunkMusicSpeaker.cfg (carpeta del juego), sin recompilar.
 //   modelo_cono = numero (ID) del objeto de GTA que reemplazaste con el cono. 0 = sin cono.
-// v3: sin cono aparte, todo el parlante late. v2: ya NO lee el carro cuando estas a pie (evita el cierre del juego) y el cono late con los golpes del bajo.
+// v4: arregla el cierre al cambiar de carro (Remove con la posicion vieja). v3: sin cono aparte, todo el parlante late. v2: ya NO lee el carro cuando estas a pie (evita el cierre del juego) y el cono late con los golpes del bajo.
 #pragma once
 
 #include <cmath>
@@ -199,8 +199,9 @@ static void SpkUpdate(void* e)
 }
 
 // Registra el objeto en el mundo YA en su sitio y lo re-registra si el carro se aleja.
-static void SpkSyncWorld(SpkObj& o, const char* tag, float x, float y, float z)
+static void SpkSyncWorld(SpkObj& o, const char* tag, float* m)
 {
+    float x = m[12], y = m[13], z = m[14];
     if (!o.e || !s_spkAdd) return;
 
     if (!o.inWorld)
@@ -218,7 +219,12 @@ static void SpkSyncWorld(SpkObj& o, const char* tag, float x, float y, float z)
     float dx = x - o.addX, dy = y - o.addY, dz = z - o.addZ;
     if (dx * dx + dy * dy + dz * dz < kSpkReAdd * kSpkReAdd) return;
 
+    // IMPORTANTE: quitarlo del mundo con su posicion VIEJA (si no, queda enganchado
+    // en el sector viejo y el juego se cierra despues).
+    m[12] = o.addX; m[13] = o.addY; m[14] = o.addZ;
     if (s_spkRemove) s_spkRemove(o.e);
+    m[12] = x; m[13] = y; m[14] = z;
+
     s_spkAdd(o.e);
     o.addX = x; o.addY = y; o.addZ = z;
 
@@ -338,7 +344,7 @@ static void SpeakerTick()
     if (!verLogged)
     {
         verLogged = true;
-        Log(kSpkEnabled ? "SPK: version v3 activa." : "SPK: version v3 APAGADA (kSpkEnabled=false).");
+        Log(kSpkEnabled ? "SPK: version v4 activa." : "SPK: version v4 APAGADA (kSpkEnabled=false).");
     }
     if (!kSpkEnabled) return;
 
@@ -492,7 +498,7 @@ static void SpeakerTick()
         sm[14] += cm[ax0 * 4 + 2] * d0;
     }
 
-    SpkSyncWorld(g_spkFrame, "marco", sm[12], sm[13], sm[14]);
+    SpkSyncWorld(g_spkFrame, "marco", sm);
     SpkEnsureRw(g_spkFrame, "marco");
     SpkUpdate(g_spkFrame.e);
 
@@ -519,7 +525,7 @@ static void SpeakerTick()
                         + cm[ax * 4 + i] * d;
         }
 
-        SpkSyncWorld(g_spkCone, "cono", cmx[12], cmx[13], cmx[14]);
+        SpkSyncWorld(g_spkCone, "cono", cmx);
         SpkEnsureRw(g_spkCone, "cono");
         SpkUpdate(g_spkCone.e);
     }
