@@ -64,6 +64,7 @@ struct SpkObj
 {
     int   model = 0;
     void* e = nullptr;
+    void* vt = nullptr;     // vtable al crearlo (para detectar que el juego lo libero)
     bool  tried = false;
     bool  noMat = false;
     bool  inWorld = false;
@@ -468,6 +469,8 @@ static void SpkCreateObj(SpkObj& o, const char* tag)
         return;
     }
 
+    o.vt = *(void**)o.e;
+
     snprintf(b, sizeof(b), "SPK: %s creado (modelo %d). modelo3d=%d matriz=%d",
              tag, o.model, SpkRwObj(o.e) ? 1 : 0, SpkMat(o.e) ? 1 : 0);
     Log(b);
@@ -515,6 +518,18 @@ static void SpkTickSlot(SpkSlot& s, const float* cm, bool vis, bool haveVeh)
     {
         s.noConeLogged = true;
         Log(std::string("SPK: ") + p.name + ": cono=0 -> solo marco, nada late.");
+    }
+
+    // Proteccion: si el juego libero o cambio el objeto (reinicio, muerte, etc.),
+    // no se vuelve a tocar y se crea de nuevo.
+    if ((s.frame.e && *(void**)s.frame.e != s.frame.vt) ||
+        (s.cone.e && *(void**)s.cone.e != s.cone.vt))
+    {
+        Log(std::string("SPK: ") + p.name + ": el juego libero el objeto, se vuelve a crear.");
+        s.frame = SpkObj();
+        s.cone = SpkObj();
+        s.noConeLogged = false;
+        return;
     }
 
     if (!s.frame.e || s.frame.noMat) return;
