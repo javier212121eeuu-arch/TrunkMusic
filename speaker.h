@@ -2,7 +2,7 @@
 // Se incluye en main.cpp DESPUES de radio.h (usa FindGameSym, Log, g_eq, g_mtx, Track...).
 // Ajustes en TrunkMusicSpeaker.cfg (carpeta del juego), sin recompilar.
 //   modelo_cono = numero (ID) del objeto de GTA que reemplazaste con el cono. 0 = sin cono.
-// v2: ya NO lee el carro cuando estas a pie (evita el cierre del juego) y el cono late con los golpes del bajo.
+// v3: sin cono aparte, todo el parlante late. v2: ya NO lee el carro cuando estas a pie (evita el cierre del juego) y el cono late con los golpes del bajo.
 #pragma once
 
 #include <cmath>
@@ -12,6 +12,7 @@
 static const int   kSpkModel    = 2006;   // modelo del marco (cr_safe_dial)
 static const float kSpkBeatGain = 4.0f;   // sensibilidad del golpe (sube = vibra mas)
 static const int   kSpkBands    = 3;      // bandas de g_eq usadas como "bajo"
+static const bool  kSpkEnabled  = true;   // false = apaga TODO el parlante (para descartar fallos)
 static const float kSpkReAdd    = 6.0f;   // metros antes de re-registrarlo en el mundo
 // -----------------------------------------------
 
@@ -333,6 +334,14 @@ static void SpkCreateObj(SpkObj& o, const char* tag)
 // CMatrix: right en [0..2], adelante en [4..6], arriba en [8..10], posicion en [12..14]
 static void SpeakerTick()
 {
+    static bool verLogged = false;
+    if (!verLogged)
+    {
+        verLogged = true;
+        Log(kSpkEnabled ? "SPK: version v3 activa." : "SPK: version v3 APAGADA (kSpkEnabled=false).");
+    }
+    if (!kSpkEnabled) return;
+
     if (g_cfgTimer-- <= 0)
     {
         g_cfgTimer = 120;
@@ -472,6 +481,16 @@ static void SpeakerTick()
     sm[12] = cm[12] + cm[0] * g_cfgSide - cm[4] * g_cfgBack + cm[8] * g_cfgUp;
     sm[13] = cm[13] + cm[1] * g_cfgSide - cm[5] * g_cfgBack + cm[9] * g_cfgUp;
     sm[14] = cm[14] + cm[2] * g_cfgSide - cm[6] * g_cfgBack + cm[10] * g_cfgUp;
+
+    // Sin cono aparte: TODO el parlante late con el bajo (sale y entra con los golpes).
+    if (!cmx)
+    {
+        int ax0 = (int)g_cfgAxis;
+        float d0 = g_spkBass * g_cfgPush;
+        sm[12] += cm[ax0 * 4 + 0] * d0;
+        sm[13] += cm[ax0 * 4 + 1] * d0;
+        sm[14] += cm[ax0 * 4 + 2] * d0;
+    }
 
     SpkSyncWorld(g_spkFrame, "marco", sm[12], sm[13], sm[14]);
     SpkEnsureRw(g_spkFrame, "marco");
