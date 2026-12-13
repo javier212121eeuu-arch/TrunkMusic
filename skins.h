@@ -1,5 +1,10 @@
-// skins.h v3 - Estilos de radio (se dibuja ENCIMA de la radio).
+// skins.h v4 - Estilos de radio (se dibuja ENCIMA de la radio).
 // Se incluye en main.cpp DESPUES de eq.h.
+//
+// Cambios v4:
+//   - Letra de puntos (pantalla de radio de carro) en los estilos 2, 7 y 8.
+//   - Estilo 2 nuevo: estereo PRO con muchas luces y pantalla que cambia.
+//   - El estilo 7 ya no necesita cambios en radio.h.
 //
 // Cambios v3:
 //   - El tactil dibujado con codigo se quito: el 2 ahora es el tactil con imagenes.
@@ -10,7 +15,8 @@
 // Estilos (TrunkMusicEstilos.cfg):
 //   0 = tu radio azul de siempre
 //   1 = radio de una pieza
-//   2 y 6 = TACTIL con imagenes
+//   2 = estereo PRO con luces
+//   6 = TACTIL con imagenes
 //   3 = neon
 //   4 = retro ambar
 //   5 = ondas
@@ -303,32 +309,24 @@ static bool SkReady6(int bg)
     return a && b;
 }
 
-#ifdef TM_LAYOUT_HOOK
-static bool g_skStereoLay = false;
-
-// Mueve los botones de toque a donde estan en el dibujo del estereo.
-static void SkLayoutHook()
+// Mueve los botones de toque a donde estan en el dibujo del estereo 7.
+static bool SkStereoButtons()
 {
-    if (!g_skStereoLay) return;
-
+    if (g_skStyle != 7) return false;
     g_btn[BTN_PREV]    = SB(54.0f, 104.0f, 134.0f, 176.0f);
     g_btn[BTN_NEXT]    = SB(263.0f, 104.0f, 343.0f, 176.0f);
     g_btn[BTN_PAUSE]   = SB(152.0f, 92.0f, 248.0f, 188.0f);
     g_btn[BTN_VOLDOWN] = SB(356.0f, 196.0f, 426.0f, 240.0f);
     g_btn[BTN_VOLUP]   = SB(440.0f, 196.0f, 520.0f, 240.0f);
+    return true;
 }
-#endif
 
 static bool SkReady7()
 {
-#ifdef TM_LAYOUT_HOOK
     bool ok = true;
-    for (int i = 5; i < kSkTexN; i++)
+    for (int i = 5; i < 10; i++)
         if (!SkTexOk(i)) ok = false;
     return ok;
-#else
-    return false;
-#endif
 }
 
 // ---------------- MARCO DE COLOR (estilos 0 a 5) ----------------
@@ -381,6 +379,103 @@ static void SkFrame(float t, float bass, float hue)
     }
 }
 
+// ---------------- LETRA DE PUNTOS (pantalla de radio) ----------------
+// Matriz de 5 x 7, de ' ' a 'Z'.
+static const uint8_t kSkFont[59][5] = {
+    {0x00,0x00,0x00,0x00,0x00}, {0x00,0x00,0x5F,0x00,0x00}, {0x00,0x07,0x00,0x07,0x00}, {0x14,0x7F,0x14,0x7F,0x14},
+    {0x24,0x2A,0x7F,0x2A,0x12}, {0x23,0x13,0x08,0x64,0x62}, {0x36,0x49,0x55,0x22,0x50}, {0x00,0x05,0x03,0x00,0x00},
+    {0x00,0x1C,0x22,0x41,0x00}, {0x00,0x41,0x22,0x1C,0x00}, {0x08,0x2A,0x1C,0x2A,0x08}, {0x08,0x08,0x3E,0x08,0x08},
+    {0x00,0x50,0x30,0x00,0x00}, {0x08,0x08,0x08,0x08,0x08}, {0x00,0x60,0x60,0x00,0x00}, {0x20,0x10,0x08,0x04,0x02},
+    {0x3E,0x51,0x49,0x45,0x3E}, {0x00,0x42,0x7F,0x40,0x00}, {0x42,0x61,0x51,0x49,0x46}, {0x21,0x41,0x45,0x4B,0x31},
+    {0x18,0x14,0x12,0x7F,0x10}, {0x27,0x45,0x45,0x45,0x39}, {0x3C,0x4A,0x49,0x49,0x30}, {0x01,0x71,0x09,0x05,0x03},
+    {0x36,0x49,0x49,0x49,0x36}, {0x06,0x49,0x49,0x29,0x1E}, {0x00,0x36,0x36,0x00,0x00}, {0x00,0x56,0x36,0x00,0x00},
+    {0x00,0x08,0x14,0x22,0x41}, {0x14,0x14,0x14,0x14,0x14}, {0x41,0x22,0x14,0x08,0x00}, {0x02,0x01,0x51,0x09,0x06},
+    {0x32,0x49,0x79,0x41,0x3E}, {0x7E,0x11,0x11,0x11,0x7E}, {0x7F,0x49,0x49,0x49,0x36}, {0x3E,0x41,0x41,0x41,0x22},
+    {0x7F,0x41,0x41,0x22,0x1C}, {0x7F,0x49,0x49,0x49,0x41}, {0x7F,0x09,0x09,0x01,0x01}, {0x3E,0x41,0x41,0x51,0x32},
+    {0x7F,0x08,0x08,0x08,0x7F}, {0x00,0x41,0x7F,0x41,0x00}, {0x20,0x40,0x41,0x3F,0x01}, {0x7F,0x08,0x14,0x22,0x41},
+    {0x7F,0x40,0x40,0x40,0x40}, {0x7F,0x02,0x04,0x02,0x7F}, {0x7F,0x04,0x08,0x10,0x7F}, {0x3E,0x41,0x41,0x41,0x3E},
+    {0x7F,0x09,0x09,0x09,0x06}, {0x3E,0x41,0x51,0x21,0x5E}, {0x7F,0x09,0x19,0x29,0x46}, {0x46,0x49,0x49,0x49,0x31},
+    {0x01,0x01,0x7F,0x01,0x01}, {0x3F,0x40,0x40,0x40,0x3F}, {0x1F,0x20,0x40,0x20,0x1F}, {0x7F,0x20,0x18,0x20,0x7F},
+    {0x63,0x14,0x08,0x14,0x63}, {0x03,0x04,0x78,0x04,0x03}, {0x61,0x51,0x49,0x45,0x43},
+};
+
+// Pasa a mayusculas y quita acentos.
+static std::string SkUpper(const std::string& s)
+{
+    std::string o;
+    for (size_t i = 0; i < s.size(); i++)
+    {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x80)
+        {
+            if (c >= 'a' && c <= 'z') c = (unsigned char)(c - 32);
+            if (c == '_') c = '-';
+            if (c >= 32 && c <= 90) o += (char)c;
+            else o += ' ';
+        }
+        else if (c == 0xC3 && i + 1 < s.size())
+        {
+            unsigned char d = (unsigned char)(((unsigned char)s[++i]) | 0x20);
+            char r = ' ';
+            if (d == 0xA1) r = 'A';
+            else if (d == 0xA9) r = 'E';
+            else if (d == 0xAD) r = 'I';
+            else if (d == 0xB3) r = 'O';
+            else if (d == 0xBA || d == 0xBC) r = 'U';
+            else if (d == 0xB1) r = 'N';
+            o += r;
+        }
+    }
+    return o;
+}
+
+// x, y, cell en medidas del dibujo. Si el texto no cabe, va corriendo.
+static void SkDots(float x, float y, float cell, const std::string& text,
+                   const CRGBA& c, int maxChars)
+{
+    std::string s = SkUpper(text);
+    if ((int)s.size() > maxChars)
+    {
+        std::string loop = s + "   ";
+        size_t off = (size_t)((NowMs() / 300) % (long long)loop.size());
+        s = (loop + loop).substr(off, (size_t)maxChars);
+    }
+
+    for (size_t n = 0; n < s.size(); n++)
+    {
+        const uint8_t* g = kSkFont[(unsigned char)s[n] - 32];
+        float cx = x + (float)n * cell * 6.0f;
+
+        for (int col = 0; col < 5; col++)
+        {
+            int row = 0;
+            while (row < 7)
+            {
+                if (!(g[col] & (1 << row))) { row++; continue; }
+                int end = row;
+                while (end < 7 && (g[col] & (1 << end))) end++;
+
+                // Junta los puntos seguidos para dibujar menos.
+                float px = cx + (float)col * cell;
+                FillBox(SB(px, y + (float)row * cell,
+                           px + cell * 0.86f, y + (float)end * cell - cell * 0.14f), c);
+                row = end;
+            }
+        }
+    }
+}
+
+static std::string SkTimeText()
+{
+    int ps = (int)g_posSec.load(), ls = (int)g_lenSec.load();
+    char tb[48];
+    if (ls > 0)
+        snprintf(tb, sizeof(tb), "%02d:%02d / %02d:%02d", ps / 60, ps % 60, ls / 60, ls % 60);
+    else
+        snprintf(tb, sizeof(tb), "%02d:%02d", ps / 60, ps % 60);
+    return tb;
+}
+
 // ---------------- TEXTO Y BARRAS ----------------
 // Posiciones (en medidas del dibujo 1080 x 280) de cada cosa del texto.
 struct SkLay
@@ -391,6 +486,8 @@ struct SkLay
     float ex, ey, ew, eh;          // ecualizador: x, base, ancho total, alto maximo
     int maxT, maxA;                // letras maximas de titulo y artista
     int eqAlpha;                   // transparencia de las barras
+    float dot = 0.0f;              // > 0: letra de puntos de ese tamano
+    int dotChars = 0;              // letras que caben
 };
 
 static SkLay SkLayOld(float clkX, float clkY, float clkS)
@@ -424,6 +521,15 @@ static void SkInfo(const SkLay& L, const CRGBA& c1, const CRGBA& c2, float hue,
 
     float tx = g_panel.l + L.tx * sx;
 
+    if (L.dot > 0.0f)
+    {
+        SkDots(L.tx, L.yT, L.dot, title, c1, L.dotChars);
+        if (!artist.empty())
+            SkDots(L.tx, L.yA, L.dot * 0.72f, artist, c2, (int)(L.dotChars * 1.35f));
+        SkDots(L.tx, L.yP, L.dot * 0.75f, SkTimeText(), c1, 16);
+    }
+    else
+    {
     DrawText(tx, g_panel.t + L.yT * sy, kTitleScale * unit * 0.62f,
              kTitleScale * unit, c1, Cut(title, L.maxT).c_str());
 
@@ -431,18 +537,15 @@ static void SkInfo(const SkLay& L, const CRGBA& c1, const CRGBA& c2, float hue,
         DrawText(tx, g_panel.t + L.yA * sy, kSmallScale * unit * 0.62f,
                  kSmallScale * unit, c2, Cut(artist, L.maxA).c_str());
 
-    float posS = g_posSec.load();
-    float lenS = g_lenSec.load();
-    int ps = (int)posS, ls = (int)lenS;
-
-    char tb[48];
-    if (ls > 0)
-        snprintf(tb, sizeof(tb), "%02d:%02d / %02d:%02d", ps / 60, ps % 60, ls / 60, ls % 60);
-    else
-        snprintf(tb, sizeof(tb), "%02d:%02d", ps / 60, ps % 60);
+    std::string tb = SkTimeText();
 
     DrawText(tx, g_panel.t + L.yP * sy, kSmallScale * unit * 0.62f,
-             kSmallScale * unit, c1, tb);
+             kSmallScale * unit, c1, tb.c_str());
+    }
+
+    float posS = g_posSec.load();
+    float lenS = g_lenSec.load();
+    int ps = (int)posS;
 
     // Hora del juego (si no existe, se muestra el tiempo de la cancion).
     if (L.clkS > 0.0f)
@@ -692,6 +795,8 @@ static void SkDrawStereoPng(float t, int color)
     L.ex = 452.0f; L.ey = 172.0f; L.ew = 428.0f; L.eh = 70.0f;
     L.maxT = 15; L.maxA = 20;
     L.eqAlpha = 90;
+    L.yT = 80.0f; L.yA = 109.0f; L.yP = 131.0f;
+    L.dot = 3.6f; L.dotChars = 19;
 
     CRGBA eqc(col.r, col.g, col.b, 90);
     SkInfo(L, col, CRGBA(215, 225, 235, 255), 0.0f, &eqc);
@@ -758,7 +863,10 @@ static void SkDrawRadio2(float t, int color)
     FillBox(SB(345.0f, 50.0f, 1007.0f, 180.0f), CRGBA(col.r, col.g, col.b, 24));
 
     CRGBA eqc(col.r, col.g, col.b, 120);
-    SkInfo(SkLayOld(0.0f, 0.0f, 0.0f), col, CRGBA(215, 225, 235, 255), 0.0f, &eqc);
+    SkLay L = SkLayOld(0.0f, 0.0f, 0.0f);
+    L.yT = 56.0f; L.yA = 93.0f; L.yP = 121.0f;
+    L.dot = 4.0f; L.dotChars = 17;
+    SkInfo(L, col, CRGBA(215, 225, 235, 255), 0.0f, &eqc);
 
     // Iconos sobre las pastillas y destello al tocar.
     static const float bcx[BTN_COUNT] = { 331.0f, 432.0f, 531.0f, 628.0f, 726.0f };
@@ -788,6 +896,171 @@ static void SkDrawRadio2(float t, int color)
                4.5f * sx, CRGBA(25, 35, 50, 255));
 }
 
+// ---------------- ESTILO 2: ESTEREO PRO ----------------
+static void SkDrawPro(float t, float bass, int color)
+{
+    float sx = (g_panel.r - g_panel.l) / kSkinW;
+    float sy = (g_panel.b - g_panel.t) / kSkinH;
+    CRGBA col(kSkCol[color][0], kSkCol[color][1], kSkCol[color][2], 255);
+    CRGBA dim(col.r, col.g, col.b, 45);
+    CRGBA soft(225, 232, 240, 255);
+    float lv = SkLevel(t);
+
+    VGrad(SB(3.0f, 3.0f, 1077.0f, 277.0f), CRGBA(46, 48, 56, 255), CRGBA(9, 9, 12, 255));
+    FillBox(SB(22.0f, 18.0f, 866.0f, 180.0f), CRGBA(2, 3, 6, 255));
+
+    std::string title, artist;
+    {
+        std::lock_guard<std::mutex> il(g_infoMtx);
+        title = g_infoTitle;
+        artist = g_infoArtist;
+    }
+    if (title.empty()) title = "TrunkMusic";
+
+    // Linea de arriba: siempre el titulo.
+    SkDots(40.0f, 30.0f, 5.0f, title, col, 26);
+
+    // Parte de abajo: cambia cada 6 segundos.
+    int mode = (int)(t / 6.0f) % 3;
+    if (mode == 0)
+    {
+        if (!artist.empty()) SkDots(40.0f, 82.0f, 3.6f, artist, soft, 37);
+        SkDots(40.0f, 124.0f, 4.4f, SkTimeText(), col, 16);
+    }
+    else if (mode == 1)
+    {
+        // Analizador por bloques.
+        float w = 804.0f / (float)kEqBands;
+        for (int i = 0; i < kEqBands; i++)
+        {
+            int lit = 1 + (int)(g_eq[i].load() * 8.0f);
+            for (int k = 0; k < 9; k++)
+            {
+                float x = 42.0f + i * w;
+                float y = 168.0f - k * 10.0f;
+                FillBox(SB(x, y - 7.0f, x + w - 6.0f, y), k < lit ? col : dim);
+            }
+        }
+    }
+    else
+    {
+        int h = 0, m = 0;
+        char cb[16];
+        if (SkClock(h, m)) snprintf(cb, sizeof(cb), "%02d:%02d", h, m);
+        else               snprintf(cb, sizeof(cb), "--:--");
+        SkDots(296.0f, 86.0f, 12.0f, cb, col, 5);
+    }
+
+    // Columnas de nivel junto a la pantalla.
+    int vu = (int)(bass * 14.0f);
+    for (int k = 0; k < 14; k++)
+    {
+        float y = 178.0f - k * 11.4f;
+        FillBox(SB(874.0f, y - 8.0f, 888.0f, y), k <= vu ? col : dim);
+    }
+
+    // Perilla con aro: se llena con el bajo y un punto de luz da vueltas.
+    float kx = g_panel.l + 978.0f * sx;
+    float ky = g_panel.t + 100.0f * sy;
+    const int N = 28;
+    int lit = (int)(bass * N);
+    int head = (int)(t * 16.0f) % N;
+    for (int k = 0; k < N; k++)
+    {
+        float a = 4.712f - (float)k * 6.2831853f / (float)N;
+        bool on = k < lit || (head - k + N) % N < 4;
+        CRGBA c = on ? CRGBA(col.r, col.g, col.b, (uint8_t)(lv * 255.0f)) : dim;
+        FillCircle(kx + cosf(a) * 74.0f * sx, ky - sinf(a) * 74.0f * sx, 5.0f * sx, c);
+    }
+    FillCircle(kx, ky, 62.0f * sx, CRGBA(30, 31, 36, 255));
+    FillCircle(kx, ky, 52.0f * sx, CRGBA(140, 144, 154, 255));
+    FillCircle(kx, ky, 42.0f * sx, CRGBA(70, 73, 82, 255));
+
+    float frac = g_userVol.load() / kUserVolMax;
+    if (frac < 0.0f) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+    float ang = 3.927f - frac * 4.712f;
+    FillCircle(kx + cosf(ang) * 32.0f * sx, ky - sinf(ang) * 32.0f * sx, 5.0f * sx, col);
+
+    // Tira de luces: corre desde el centro hacia los lados.
+    for (int k = 0; k < 40; k++)
+    {
+        float d = fabsf((float)k - 19.5f);
+        float u = t * 1.6f - d / 9.0f;
+        float a = (0.15f + 0.85f * (u - floorf(u))) * lv;
+        if (d < bass * 20.0f) a = lv;
+        float x = 24.0f + k * 21.1f;
+        FillBox(SB(x, 184.0f, x + 17.0f, 191.0f),
+                CRGBA(col.r, col.g, col.b, (uint8_t)(a * 255.0f)));
+    }
+
+    // Aviso de bajo fuerte.
+    bool boom = bass > 0.55f;
+    FillBox(SB(40.0f, 209.0f, 196.0f, 252.0f), boom ? col : CRGBA(24, 25, 30, 255));
+    SkDots(51.0f, 220.0f, 3.4f, "BASS MAX", boom ? CRGBA(8, 8, 10, 255) : col, 8);
+
+    // Teclas con luz que va pasando.
+    static const float bcx[BTN_COUNT] = { 331.0f, 432.0f, 531.0f, 628.0f, 726.0f };
+    static const float bhw[BTN_COUNT] = { 54.0f, 44.0f, 44.0f, 44.0f, 44.0f };
+    long long now = NowMs();
+    int wave = (int)(t * 5.0f) % 8;
+
+    for (int i = 0; i < BTN_COUNT; i++)
+    {
+        bool fl = (g_flashBtn == i && now < g_flashUntil);
+        FillBox(SB(bcx[i] - bhw[i], 206.0f, bcx[i] + bhw[i], 256.0f),
+                fl ? col : CRGBA(30, 32, 38, 255));
+        FillBox(SB(bcx[i] - bhw[i], 251.0f, bcx[i] + bhw[i], 256.0f),
+                (wave == i) ? col : dim);
+        DrawIcon(i, SB(bcx[i] - 22.0f, 208.0f, bcx[i] + 22.0f, 246.0f),
+                 fl ? CRGBA(8, 8, 10, 255) : soft);
+    }
+}
+
+// ---------------- INDICADOR DE VOLUMEN ----------------
+// Sale 2 segundos cuando cambias el volumen.
+static void SkVolume(const CRGBA& col)
+{
+    static float last = -1.0f;
+    static long long until = 0;
+
+    float v = g_userVol.load();
+    long long now = NowMs();
+    if (last >= 0.0f && fabsf(v - last) > 0.001f) until = now + 2000;
+    last = v;
+    if (now >= until) return;
+
+    float frac = v / kUserVolMax;
+    if (frac < 0.0f) frac = 0.0f;
+    if (frac > 1.0f) frac = 1.0f;
+    int pct = (int)(frac * 100.0f + 0.5f);
+
+    char tb[24];
+    if (pct <= 0)        snprintf(tb, sizeof(tb), "SILENCIO");
+    else if (pct >= 100) snprintf(tb, sizeof(tb), "VOLUMEN MAX");
+    else                 snprintf(tb, sizeof(tb), "VOLUMEN %d%%", pct);
+
+    // Saca el texto pendiente para que el cuadro lo tape.
+    SkFlushText();
+
+    FillBox(SB(236.0f, 46.0f, 844.0f, 190.0f), col);
+    FillBox(SB(240.0f, 50.0f, 840.0f, 186.0f), CRGBA(4, 5, 9, 255));
+
+    // Letrero centrado.
+    float w = (float)strlen(tb) * 6.0f * 6.0f - 6.0f;
+    SkDots(540.0f - w * 0.5f, 68.0f, 6.0f, tb, col, 14);
+
+    // 20 barritas que van creciendo.
+    int lit = (int)(frac * 20.0f + 0.5f);
+    for (int i = 0; i < 20; i++)
+    {
+        float x = 262.0f + i * 28.0f;
+        float h = 20.0f + i * 2.2f;
+        FillBox(SB(x, 176.0f - h, x + 20.0f, 176.0f),
+                i < lit ? col : CRGBA(col.r, col.g, col.b, 45));
+    }
+}
+
 // ---------------- DIBUJO ----------------
 static void SkinsOnDraw()
 {
@@ -798,7 +1071,7 @@ static void SkinsOnDraw()
     // Al montarte en un carro, la radio empieza apagada.
     static bool s_wasIn = false;
     bool in = g_inVeh.load();
-    if (in && !s_wasIn) g_radioOn = false;
+    if (in && !s_wasIn && g_radioOn) PowerToggle();   // tambien pausa la musica
     s_wasIn = in;
 
     // Igual que eq.h: a pie no se ve nada.
@@ -818,9 +1091,6 @@ static void SkinsOnDraw()
     SkCar* car = SkCarFor(veh);
     int st = (g_skFixed >= 0) ? g_skFixed : car->style;
 
-    // El tactil hecho con codigo ya no existe: se usa el de imagenes.
-    if (st == 2) st = 6;
-
     // Sin TrunkMusicSkin.png la radio normal se ve fea: se usa el estilo 8.
     if (st == 0 && g_skinTried && !g_skinOk) st = 8;
 
@@ -835,16 +1105,7 @@ static void SkinsOnDraw()
     g_skHideBase = (st != 0);
 #endif
 
-#ifdef TM_LAYOUT_HOOK
-    {
-        bool want = (st == 7);
-        if (want != g_skStereoLay)
-        {
-            g_skStereoLay = want;
-            Layout();
-        }
-    }
-#endif
+    SkStereoButtons();
 
     // Saca el texto de la radio normal ANTES de taparla (evita texto doble).
     if (st != 0) SkFlushText();
@@ -892,6 +1153,7 @@ static void SkinsOnDraw()
     switch (st)
     {
         case 1: SkDrawPiece(t, bass, false, hue); break;
+        case 2: SkDrawPro(t, bass, car->color); break;
         case 3: SkDrawNeon(hue); break;
         case 4: SkDrawPiece(t, bass, true, 0.10f); eh = 0.10f; break;
         case 5: SkDrawOnda(t, bass, hue); break;
@@ -905,8 +1167,11 @@ static void SkinsOnDraw()
         SkExtras(eh);
 
     // Los estilos con imagen ya traen su propio marco.
-    if (st != 6 && st != 7 && st != 8)
+    if (st != 2 && st != 6 && st != 7 && st != 8)
         SkFrame(t, bass, (st == 4) ? 0.10f : hue);
+
+    SkVolume(CRGBA(kSkCol[car->color][0], kSkCol[car->color][1],
+                   kSkCol[car->color][2], 255));
 }
 
 static void SkinsInstall()
@@ -926,7 +1191,7 @@ static void SkinsInstall()
         f = fopen(path, "w");
         if (f)
         {
-            fprintf(f, "9\n# 9=al azar por carro. O fija uno: 0 original, 1 una pieza, 2 o 6 tactil, 3 neon, 4 retro, 5 ondas, 7 estereo con luces, 8 estereo 2\n");
+            fprintf(f, "9\n# 9=al azar por carro. O fija uno: 0 original, 1 una pieza, 2 estereo PRO, 6 tactil, 3 neon, 4 retro, 5 ondas, 7 estereo con luces, 8 estereo 2\n");
             fclose(f);
         }
     }
@@ -934,12 +1199,6 @@ static void SkinsInstall()
     g_skFixed = (v >= 0 && v < kSkStyles) ? v : -1;
     Log("SKINS: modo = " + std::string(g_skFixed >= 0 ? "fijo " + std::to_string(g_skFixed) : "al azar por carro"));
 
-#ifdef TM_LAYOUT_HOOK
-    g_layoutHook = SkLayoutHook;
-    Log("SKINS: gancho de botones listo (estilo 7 activo).");
-#else
-    Log("SKINS: falta el gancho en radio.h (estilo 7 desactivado, usa el 1).");
-#endif
-
+    g_btnHook = SkStereoButtons;
     Events::drawHudEvent += SkinsOnDraw;
 }
