@@ -1,29 +1,26 @@
-// skins.h v2 - Estilos de radio (se dibuja ENCIMA de la radio).
+// skins.h v3 - Estilos de radio (se dibuja ENCIMA de la radio).
 // Se incluye en main.cpp DESPUES de eq.h.
 //
+// Cambios v3:
+//   - El tactil dibujado con codigo se quito: el 2 ahora es el tactil con imagenes.
+//   - Se arregla el texto doble (no hace falta tocar radio.h).
+//   - Cada carro conserva su color.
+//   - Al montarte, la radio empieza apagada.
+//
 // Estilos (TrunkMusicEstilos.cfg):
-//   0 = tu radio azul de siempre (solo cambia la luz del marco a colores)
-//   1 = radio de una pieza (perilla con aro de colores)
-//   2 = pantalla tactil dibujada con codigo
+//   0 = tu radio azul de siempre
+//   1 = radio de una pieza
+//   2 y 6 = TACTIL con imagenes
 //   3 = neon
 //   4 = retro ambar
 //   5 = ondas
-//   6 = TACTIL con imagenes: marco PNG + 4 fondos que flotan y laten con el bajo
-//   7 = ESTEREO con luces: 4 colores que cambian y siguen el bajo, botones que funcionan
-//   8 = ESTEREO 2 (perilla plateada): las luces estan EN el aparato, sin marco de neon
+//   7 = ESTEREO con luces
+//   8 = ESTEREO 2 (perilla plateada)
 //   9 = al azar por carro (por defecto)
 //
-// Imagenes (PNG) que van en la MISMA carpeta que TrunkMusicSkin.png:
+// Imagenes (PNG) junto a TrunkMusicSkin.png o en "TrunkMusic imagenes":
 //   tm_tactil.png, tm_fondo1.png a tm_fondo4.png,
-//   tm_estereo0.png (apagado) y tm_estereo1.png a tm_estereo4.png
-//   tm_radio2_0.png (apagado) y tm_radio2_1.png a tm_radio2_4.png
-// Tambien las busca dentro de la subcarpeta "TrunkMusic imagenes".
-// Si falta alguna, el estilo 6 usa el 2 y el 7 usa el 1. No se cae nada.
-//
-// El estilo 7 necesita 2 lineas nuevas en radio.h (gancho TM_LAYOUT_HOOK).
-//
-// La luz usa el boton de encendido (mantener), como ya lo tienes:
-//   RESPIRAR / TITILAR / CARGA / BAJO
+//   tm_estereo0.png a tm_estereo4.png, tm_radio2_0.png a tm_radio2_4.png
 #pragma once
 
 #include <cmath>
@@ -39,13 +36,13 @@ static const int kSkStyles = 9;
 static int g_skStyle = 0;
 static int g_skFixed = -1;   // -1 = al azar por carro
 
-struct SkCar { void* veh; int style; int bg; };
+struct SkCar { void* veh; int style; int bg; int color; };
 static SkCar g_skCars[16];
 static int g_skCarN = 0;
 static int g_skNext = 0;
 static std::mt19937 g_skRng(std::random_device{}());
 
-// Datos de ESTE carro: si es nuevo, se sortea estilo y fondo y se recuerdan.
+// Datos de ESTE carro: si es nuevo, se sortean y se recuerdan.
 static SkCar* SkCarFor(void* veh)
 {
     for (int i = 0; i < g_skCarN; i++)
@@ -55,8 +52,10 @@ static SkCar* SkCarFor(void* veh)
     g_skCars[slot].veh = veh;
     g_skCars[slot].style = (int)(g_skRng() % (unsigned)kSkStyles);
     g_skCars[slot].bg = (int)(g_skRng() % 4u);
+    g_skCars[slot].color = (int)(g_skRng() % 4u);
     Log("SKINS: carro nuevo -> estilo " + std::to_string(g_skCars[slot].style) +
-        " fondo " + std::to_string(g_skCars[slot].bg));
+        " fondo " + std::to_string(g_skCars[slot].bg) +
+        " color " + std::to_string(g_skCars[slot].color));
     return &g_skCars[slot];
 }
 
@@ -91,6 +90,24 @@ static CRGBA SkHsv(float h, float s, float v, uint8_t a)
 
     return CRGBA((uint8_t)(r * 255.0f), (uint8_t)(g * 255.0f),
                  (uint8_t)(b * 255.0f), a);
+}
+
+// Dibuja YA el texto pendiente del juego, para poder taparlo.
+static void SkFlushText()
+{
+    typedef void (*FnFlush)();
+    static FnFlush fn = nullptr;
+    static bool tried = false;
+
+    if (!tried)
+    {
+        tried = true;
+        fn = (FnFlush)FindGameSym("_ZN5CFont16RenderFontBufferEv",
+                                  "CFont_RenderFontBuffer");
+        Log(std::string("SKINS: RenderFontBuffer=") + (fn ? "1" : "0"));
+    }
+
+    if (fn) fn();
 }
 
 // Hora del juego. Si el juego no la da, devuelve false.
@@ -294,11 +311,11 @@ static void SkLayoutHook()
 {
     if (!g_skStereoLay) return;
 
-    g_btn[BTN_PREV]    = SB(54.0f, 104.0f, 134.0f, 176.0f);   // boton izquierdo de la perilla
-    g_btn[BTN_NEXT]    = SB(263.0f, 104.0f, 343.0f, 176.0f);  // boton derecho de la perilla
-    g_btn[BTN_PAUSE]   = SB(152.0f, 92.0f, 248.0f, 188.0f);   // la perilla
-    g_btn[BTN_VOLDOWN] = SB(356.0f, 196.0f, 426.0f, 240.0f);  // primera pastilla
-    g_btn[BTN_VOLUP]   = SB(440.0f, 196.0f, 520.0f, 240.0f);  // segunda pastilla
+    g_btn[BTN_PREV]    = SB(54.0f, 104.0f, 134.0f, 176.0f);
+    g_btn[BTN_NEXT]    = SB(263.0f, 104.0f, 343.0f, 176.0f);
+    g_btn[BTN_PAUSE]   = SB(152.0f, 92.0f, 248.0f, 188.0f);
+    g_btn[BTN_VOLDOWN] = SB(356.0f, 196.0f, 426.0f, 240.0f);
+    g_btn[BTN_VOLUP]   = SB(440.0f, 196.0f, 520.0f, 240.0f);
 }
 #endif
 
@@ -314,8 +331,8 @@ static bool SkReady7()
 #endif
 }
 
-// ---------------- MARCO DE COLORES (estilos 0 a 5) ----------------
-static void SkFrame(float t, float bass)
+// ---------------- MARCO DE COLOR (estilos 0 a 5) ----------------
+static void SkFrame(float t, float bass, float hue)
 {
     float sx = (g_panel.r - g_panel.l) / kSkinW;
     Box f = SB(5.0f, 5.0f, 1075.0f, 275.0f);
@@ -334,9 +351,6 @@ static void SkFrame(float t, float bass)
     if (g_lightFx != 2)
     {
         float lv = LightLevel(t);
-        float hue = (g_lightFx == 0) ? t * 0.06f
-                  : (g_lightFx == 1) ? t * 0.15f
-                  : 0.62f - 0.62f * bass;      // BAJO: azul (flojo) a rojo (fuerte)
 
         CRGBA glow = SkHsv(hue, 0.9f, 1.0f, (uint8_t)(lv * 90.0f));
         CRGBA core = SkHsv(hue, 0.7f, 1.0f, (uint8_t)(lv * 235.0f));
@@ -353,16 +367,16 @@ static void SkFrame(float t, float bass)
         return;
     }
 
-    // CARGA: arcoiris que recorre el marco.
+    // CARGA: brillo que recorre el marco, del mismo color.
     float P = 2.0f * ((f.r - f.l) + (f.b - f.t));
     const int N = 140;
-    float v = 0.65f + 0.35f * bass;
 
     for (int k = 0; k < N; k++)
     {
         float x, y;
         SkPerim(f, (float)k * P / (float)N, x, y);
-        float hue = t * 0.25f - (float)k / (float)N;
+        float u = t * 0.8f - (float)k / (float)N * 3.0f;
+        float v = 0.35f + 0.65f * (u - floorf(u));
         FillBox(x - th, y - th, x + th, y + th, SkHsv(hue, 1.0f, v, 255));
     }
 }
@@ -392,7 +406,7 @@ static SkLay SkLayOld(float clkX, float clkY, float clkS)
 }
 
 // Titulo, artista, tiempo, hora grande, barra de progreso y ecualizador.
-// eqc = color fijo de las barras (o nullptr para arcoiris).
+// eqc = color fijo de las barras (o nullptr para degradado).
 static void SkInfo(const SkLay& L, const CRGBA& c1, const CRGBA& c2, float hue,
                    const CRGBA* eqc)
 {
@@ -457,7 +471,7 @@ static void SkInfo(const SkLay& L, const CRGBA& c1, const CRGBA& c2, float hue,
     {
         float h = 6.0f + L.eh * g_eq[i].load();
         float x0 = L.ex + (float)i * step;
-        CRGBA ec = eqc ? *eqc : SkHsv(hue + (float)i * 0.05f, 0.8f, 1.0f, (uint8_t)L.eqAlpha);
+        CRGBA ec = eqc ? *eqc : SkHsv(hue + (float)i * 0.01f, 0.8f, 1.0f, (uint8_t)L.eqAlpha);
         FillBox(SB(x0, L.ey - h, x0 + step * 0.66f, L.ey), ec);
     }
 }
@@ -506,42 +520,8 @@ static void SkExtras(float hue)
     }
 }
 
-// ---------------- ESTILO 2: PANTALLA TACTIL (codigo) ----------------
-static void SkDrawTouch(float t, float bass)
-{
-    float sx = (g_panel.r - g_panel.l) / kSkinW;
-    Box scr = SB(12.0f, 12.0f, 1068.0f, 268.0f);
-
-    FillBox(scr, CRGBA(8, 10, 22, 255));
-
-    const int N = 28;
-    float cw = (scr.r - scr.l) / (float)N;
-    for (int i = 0; i < N; i++)
-    {
-        float wave = 0.5f + 0.5f * sinf(t * 1.2f + (float)i * 0.45f);
-        float v = 0.22f + 0.30f * wave + 0.35f * bass;
-        FillBox(scr.l + i * cw, scr.t, scr.l + (i + 1) * cw + 1.0f, scr.b,
-                SkHsv(t * 0.05f + (float)i * 0.012f, 0.85f, v, 255));
-    }
-
-    for (int k = 0; k < 2; k++)
-    {
-        float cx = scr.l + (0.5f + 0.4f * sinf(t * 0.5f + (float)k * 2.1f)) * (scr.r - scr.l);
-        float cy = scr.t + (0.5f + 0.3f * cosf(t * 0.7f + (float)k)) * (scr.b - scr.t);
-        FillCircle(cx, cy, (38.0f + 30.0f * bass) * sx,
-                   SkHsv(t * 0.1f + (float)k * 0.4f, 0.7f, 1.0f, 55));
-    }
-
-    VGrad(scr, CRGBA(0, 0, 0, 40), CRGBA(0, 0, 0, 170));
-
-    SkInfo(SkLayOld(40.0f, 60.0f, 0.9f), CRGBA(255, 255, 255, 255),
-           CRGBA(210, 225, 255, 255), t * 0.05f, nullptr);
-
-    SkButtons(true, CRGBA(255, 255, 255, 45), CRGBA(255, 255, 255, 255));
-}
-
 // ---------------- ESTILO 1 y 4: RADIO DE UNA PIEZA ----------------
-static void SkDrawPiece(float t, float bass, bool on, bool retro)
+static void SkDrawPiece(float t, float bass, bool retro, float hue)
 {
     float sx = (g_panel.r - g_panel.l) / kSkinW;
     float sy = (g_panel.b - g_panel.t) / kSkinH;
@@ -558,8 +538,7 @@ static void SkDrawPiece(float t, float bass, bool on, bool retro)
     for (int k = 0; k < N; k++)
     {
         float ang = (float)k * 6.2831853f / (float)N;
-        float lit = on ? (0.35f + 0.65f * bass) : 0.10f;
-        float hue = retro ? 0.04f : t * 0.15f + (float)k / (float)N;
+        float lit = 0.35f + 0.65f * bass;
         FillCircle(kx + cosf(ang) * 80.0f * sx, ky - sinf(ang) * 80.0f * sx,
                    4.5f * sx, SkHsv(hue, 1.0f, 1.0f, (uint8_t)(lit * 255.0f)));
     }
@@ -575,16 +554,15 @@ static void SkDrawPiece(float t, float bass, bool on, bool retro)
     FillCircle(kx + cosf(ang) * 40.0f * sx, ky - sinf(ang) * 40.0f * sx,
                4.0f * sx, CRGBA(255, 255, 255, 255));
 
-    float lh = retro ? 0.10f : t * 0.05f;
-    CRGBA lcd = SkHsv(lh, retro ? 0.9f : 0.45f, 1.0f, 255);
+    CRGBA lcd = SkHsv(hue, retro ? 0.9f : 0.45f, 1.0f, 255);
     SkInfo(SkLayOld(860.0f, 50.0f, 0.45f), lcd, CRGBA(170, 190, 200, 255),
-           retro ? 0.02f : lh, nullptr);
+           hue, nullptr);
 
-    SkButtons(false, CRGBA(46, 46, 52, 255), SkHsv(lh, retro ? 0.9f : 0.5f, 1.0f, 255));
+    SkButtons(false, CRGBA(46, 46, 52, 255), SkHsv(hue, retro ? 0.9f : 0.5f, 1.0f, 255));
 }
 
 // ---------------- ESTILO 3: NEON ----------------
-static void SkDrawNeon(float t, float bass)
+static void SkDrawNeon(float hue)
 {
     Box scr = SB(12.0f, 12.0f, 1068.0f, 268.0f);
     FillBox(scr, CRGBA(4, 4, 8, 255));
@@ -594,18 +572,18 @@ static void SkDrawNeon(float t, float bass)
     {
         float h = (0.12f + 0.88f * g_eq[i].load()) * (scr.b - scr.t) * 0.92f;
         FillBox(scr.l + i * bw + 2.0f, scr.b - h, scr.l + (i + 1) * bw - 2.0f, scr.b,
-                SkHsv(t * 0.08f + (float)i * 0.08f, 1.0f, 1.0f, 170));
+                SkHsv(hue + (float)i * 0.01f, 1.0f, 1.0f, 170));
     }
 
     FillBox(SB(30.0f, 36.0f, 790.0f, 128.0f), CRGBA(0, 0, 0, 150));
 
     SkInfo(SkLayOld(40.0f, 60.0f, 0.9f), CRGBA(255, 255, 255, 255),
-           CRGBA(220, 230, 255, 255), t * 0.08f, nullptr);
+           CRGBA(220, 230, 255, 255), hue, nullptr);
     SkButtons(true, CRGBA(0, 0, 0, 160), CRGBA(255, 255, 255, 255));
 }
 
 // ---------------- ESTILO 5: ONDAS ----------------
-static void SkDrawOnda(float t, float bass)
+static void SkDrawOnda(float t, float bass, float hue)
 {
     float sx = (g_panel.r - g_panel.l) / kSkinW;
     Box scr = SB(12.0f, 12.0f, 1068.0f, 268.0f);
@@ -626,60 +604,24 @@ static void SkDrawOnda(float t, float bass)
                     + sinf(t * (1.5f + 0.4f * (float)k) + u * (8.0f + 2.0f * (float)k))
                       * h * (0.04f + 0.13f * bass);
             FillBox(x - 2.0f * th, y - th, x + 2.0f * th, y + th,
-                    SkHsv(t * 0.07f + (float)k * 0.2f + u * 0.3f, 0.9f, 1.0f, 210));
+                    SkHsv(hue + (float)k * 0.02f, 0.9f, 1.0f, 210));
         }
     }
 
     FillBox(SB(30.0f, 36.0f, 790.0f, 128.0f), CRGBA(0, 0, 0, 120));
 
     SkInfo(SkLayOld(40.0f, 60.0f, 0.9f), CRGBA(255, 255, 255, 255),
-           CRGBA(210, 225, 255, 255), t * 0.07f, nullptr);
+           CRGBA(210, 225, 255, 255), hue, nullptr);
     SkButtons(true, CRGBA(255, 255, 255, 40), CRGBA(255, 255, 255, 255));
 }
 
 // ---------------- ESTILO 6: TACTIL CON IMAGENES ----------------
-// Marco PNG (pantalla transparente) y atras, uno de 4 fondos que flota
-// y late con el bajo. Al cambiar de cancion, el fondo cambia suave.
-static void SkDrawTouchPng(float t, float bass, SkCar* car, void* veh)
+// Marco PNG y atras el fondo de este carro, que flota y late con el bajo.
+static void SkDrawTouchPng(float t, float bass, int bg)
 {
-    static void* s_veh = nullptr;
-    static int s_cur = 0;
-    static int s_prev = -1;
-    static float s_t0 = 0.0f;
-    static std::string s_title;
-
     // Tapa lo que dibuja la radio normal.
     FillBox(SB(3.0f, 3.0f, 1077.0f, 277.0f), CRGBA(4, 6, 12, 255));
 
-    std::string title;
-    {
-        std::lock_guard<std::mutex> il(g_infoMtx);
-        title = g_infoTitle;
-    }
-
-    if (s_veh != veh)
-    {
-        s_veh = veh;
-        s_cur = car->bg;
-        s_prev = -1;
-        s_title = title;
-    }
-    else if (title != s_title)
-    {
-        if (!title.empty())
-        {
-            s_prev = s_cur;
-            s_cur = (s_cur + 1) & 3;
-            s_t0 = t;
-        }
-        s_title = title;
-    }
-
-    float fade = (t - s_t0) / 1.4f;
-    if (fade < 0.0f || fade > 1.0f) fade = 1.0f;
-    if (fade >= 1.0f) s_prev = -1;
-
-    // Fondo: flota de lado a lado y se agranda un poco con el bajo.
     float dx = sinf(t * 0.21f) * 14.0f;
     float dy = sinf(t * 0.29f + 1.0f) * 8.0f;
     float zoom = 1.0f + 0.03f * bass;
@@ -687,11 +629,8 @@ static void SkDrawTouchPng(float t, float bass, SkCar* car, void* veh)
     float hh = (78.0f + 10.0f) * zoom;
     Box r = SB(540.0f + dx - hw, 122.0f + dy - hh, 540.0f + dx + hw, 122.0f + dy + hh);
 
-    if (s_prev >= 0 && fade < 1.0f && SkTexOk(1 + s_prev))
-        SkDrawTex(1 + s_prev, r, 255);
-
-    if (SkTexOk(1 + s_cur))
-        SkDrawTex(1 + s_cur, r, (s_prev >= 0 && fade < 1.0f) ? (uint8_t)(fade * 255.0f) : (uint8_t)255);
+    if (SkTexOk(1 + bg))
+        SkDrawTex(1 + bg, r, 255);
 
     // Oscurece un poco para que el texto se lea.
     VGrad(SB(68.0f, 44.0f, 1012.0f, 200.0f), CRGBA(0, 0, 0, 25), CRGBA(0, 0, 0, 150));
@@ -702,8 +641,7 @@ static void SkDrawTouchPng(float t, float bass, SkCar* car, void* veh)
     static const uint8_t acc[4][3] = {
         {120, 200, 255}, {195, 150, 255}, {110, 240, 200}, {255, 175, 90}
     };
-    int ai = (s_prev >= 0 && fade < 0.5f) ? s_prev : s_cur;
-    CRGBA accent(acc[ai][0], acc[ai][1], acc[ai][2], 255);
+    CRGBA accent(acc[bg][0], acc[bg][1], acc[bg][2], 255);
 
     SkLay L = SkLayOld(95.0f, 62.0f, 0.9f);
     L.yT = 56.0f; L.yA = 86.0f; L.yP = 112.0f;
@@ -714,28 +652,21 @@ static void SkDrawTouchPng(float t, float bass, SkCar* car, void* veh)
 }
 
 // ---------------- ESTILO 7: ESTEREO CON LUCES ----------------
+// verde, azul, rojo, morado
 static const uint8_t kSkCol[4][3] = {
     {90, 255, 130}, {100, 175, 255}, {255, 95, 85}, {195, 115, 255}
 };
 
-// Color en la rueda verde -> azul -> rojo -> morado (p da vueltas cada 4).
-static CRGBA SkMixCol(float p, uint8_t a)
+// Brillo de la luz segun el efecto elegido (el color no cambia).
+static float SkLevel(float t)
 {
-    p = fmodf(p, 4.0f);
-    if (p < 0.0f) p += 4.0f;
-    int i = (int)p;
-    if (i > 3) i = 3;
-    int j = (i + 1) & 3;
-    float f = p - (float)i;
-    f = f * f * (3.0f - 2.0f * f);
-
-    return CRGBA((uint8_t)((float)kSkCol[i][0] + ((float)kSkCol[j][0] - (float)kSkCol[i][0]) * f),
-                 (uint8_t)((float)kSkCol[i][1] + ((float)kSkCol[j][1] - (float)kSkCol[i][1]) * f),
-                 (uint8_t)((float)kSkCol[i][2] + ((float)kSkCol[j][2] - (float)kSkCol[i][2]) * f),
-                 a);
+    float lv = (g_lightFx == 2) ? 1.0f : LightLevel(t);
+    if (!std::isfinite(lv) || lv < 0.0f) lv = 0.0f;
+    if (lv > 1.0f) lv = 1.0f;
+    return lv;
 }
 
-static void SkDrawStereoPng(float t, float bass)
+static void SkDrawStereoPng(float t, int color)
 {
     float sx = (g_panel.r - g_panel.l) / kSkinW;
     float sy = (g_panel.b - g_panel.t) / kSkinH;
@@ -743,39 +674,15 @@ static void SkDrawStereoPng(float t, float bass)
     // Tapa lo que dibuja la radio normal.
     FillBox(SB(3.0f, 3.0f, 1077.0f, 277.0f), CRGBA(4, 4, 6, 255));
 
-    // Efecto de luz elegido con el boton de encendido.
-    float lv = 1.0f;
-    float p = 0.0f;
-    switch (g_lightFx)
-    {
-        case 0:  p = t * 0.15f; lv = LightLevel(t); break;   // RESPIRAR
-        case 1:  p = t * 0.35f; lv = LightLevel(t); break;   // TITILAR
-        case 2:  p = t * 1.20f; lv = 1.0f; break;            // CARGA
-        default: p = bass * 3.0f; lv = LightLevel(t); break; // BAJO
-    }
-    if (!std::isfinite(lv) || lv < 0.0f) lv = 0.0f;
-    if (lv > 1.0f) lv = 1.0f;
+    CRGBA col(kSkCol[color][0], kSkCol[color][1], kSkCol[color][2], 255);
 
-    CRGBA col = SkMixCol(p, 255);
-
-    // Fondo de la pantalla del estereo (se ve por la ventana transparente).
+    // Fondo de la pantalla del estereo.
     FillBox(SB(437.0f, 74.0f, 891.0f, 174.0f),
             CRGBA((uint8_t)(3 + col.r / 16), (uint8_t)(6 + col.g / 16), (uint8_t)(10 + col.b / 16), 255));
 
-    // Estereo apagado y encima la luz de color (se mezclan dos colores vecinos).
+    // Estereo apagado y encima la luz del color del carro.
     SkDrawTex(5, g_panel, 255);
-
-    float pa = fmodf(p, 4.0f);
-    if (pa < 0.0f) pa += 4.0f;
-    int ia = (int)pa;
-    if (ia > 3) ia = 3;
-    int ib = (ia + 1) & 3;
-    float fr = pa - (float)ia;
-    fr = fr * fr * (3.0f - 2.0f * fr);
-
-    SkDrawTex(6 + ia, g_panel, (uint8_t)(lv * 255.0f));
-    if (fr > 0.01f)
-        SkDrawTex(6 + ib, g_panel, (uint8_t)(lv * fr * 255.0f));
+    SkDrawTex(6 + color, g_panel, (uint8_t)(SkLevel(t) * 255.0f));
 
     // Texto en la pantalla.
     SkLay L;
@@ -821,7 +728,7 @@ static void SkDrawStereoPng(float t, float bass)
     float kx = g_panel.l + 200.0f * sx;
     float ky = g_panel.t + 140.0f * sy;
     FillCircle(kx + cosf(ang) * 42.0f * sx, ky - sinf(ang) * 42.0f * sx,
-               3.5f * sx, CRGBA(col.r, col.g, col.b, 255));
+               3.5f * sx, col);
 }
 
 // ---------------- ESTILO 8: ESTEREO 2 (luces sobre el aparato) ----------------
@@ -833,9 +740,7 @@ static bool SkReady8()
     return ok;
 }
 
-// Devuelve el tono (para el boton EQ).
-// Los botones de toque son los de siempre (5 pastillas de abajo).
-static float SkDrawRadio2(float t, float bass)
+static void SkDrawRadio2(float t, int color)
 {
     float sx = (g_panel.r - g_panel.l) / kSkinW;
     float sy = (g_panel.b - g_panel.t) / kSkinH;
@@ -843,34 +748,11 @@ static float SkDrawRadio2(float t, float bass)
     // Tapa lo que dibuja la radio normal.
     FillBox(SB(3.0f, 3.0f, 1077.0f, 277.0f), CRGBA(4, 4, 6, 255));
 
-    float lv = 1.0f;
-    float p = 0.0f;
-    switch (g_lightFx)
-    {
-        case 0:  p = t * 0.15f; lv = LightLevel(t); break;   // RESPIRAR
-        case 1:  p = t * 0.35f; lv = LightLevel(t); break;   // TITILAR
-        case 2:  p = t * 1.20f; lv = 1.0f; break;            // CARGA
-        default: p = bass * 3.0f; lv = LightLevel(t); break; // BAJO
-    }
-    if (!std::isfinite(lv) || lv < 0.0f) lv = 0.0f;
-    if (lv > 1.0f) lv = 1.0f;
+    CRGBA col(kSkCol[color][0], kSkCol[color][1], kSkCol[color][2], 255);
 
-    CRGBA col = SkMixCol(p, 255);
-
-    // Aparato apagado y encima la luz de color.
+    // Aparato apagado y encima la luz del color del carro.
     SkDrawTex(10, g_panel, 255);
-
-    float pa = fmodf(p, 4.0f);
-    if (pa < 0.0f) pa += 4.0f;
-    int ia = (int)pa;
-    if (ia > 3) ia = 3;
-    int ib = (ia + 1) & 3;
-    float fr = pa - (float)ia;
-    fr = fr * fr * (3.0f - 2.0f * fr);
-
-    SkDrawTex(11 + ia, g_panel, (uint8_t)(lv * 255.0f));
-    if (fr > 0.01f)
-        SkDrawTex(11 + ib, g_panel, (uint8_t)(lv * fr * 255.0f));
+    SkDrawTex(11 + color, g_panel, (uint8_t)(SkLevel(t) * 255.0f));
 
     // La pantalla de cristal toma un poco del color de la luz.
     FillBox(SB(345.0f, 50.0f, 1007.0f, 180.0f), CRGBA(col.r, col.g, col.b, 24));
@@ -904,16 +786,23 @@ static float SkDrawRadio2(float t, float bass)
     float ky = g_panel.t + 142.0f * sy;
     FillCircle(kx + cosf(ang) * 46.0f * sx, ky - sinf(ang) * 46.0f * sx,
                4.5f * sx, CRGBA(25, 35, 50, 255));
-
-    static const float hues[4] = { 0.36f, 0.60f, 0.0f, 0.78f };
-    return hues[ia];
 }
 
 // ---------------- DIBUJO ----------------
 static void SkinsOnDraw()
 {
+#ifdef TM_HIDE_BASE
+    g_skHideBase = false;   // si algo falla, la radio normal se dibuja sola
+#endif
+
+    // Al montarte en un carro, la radio empieza apagada.
+    static bool s_wasIn = false;
+    bool in = g_inVeh.load();
+    if (in && !s_wasIn) g_radioOn = false;
+    s_wasIn = in;
+
     // Igual que eq.h: a pie no se ve nada.
-    if (!g_inVeh.load() || !RadioVisible()) return;
+    if (!in || !RadioVisible()) return;
 
     // Carro de la radio que se ve ahora.
     void* veh = nullptr;
@@ -929,12 +818,22 @@ static void SkinsOnDraw()
     SkCar* car = SkCarFor(veh);
     int st = (g_skFixed >= 0) ? g_skFixed : car->style;
 
-    // Si faltan las imagenes, se usa el estilo parecido hecho con codigo.
-    if (st == 6 && !SkReady6(car->bg)) st = 2;
+    // El tactil hecho con codigo ya no existe: se usa el de imagenes.
+    if (st == 2) st = 6;
+
+    // Sin TrunkMusicSkin.png la radio normal se ve fea: se usa el estilo 8.
+    if (st == 0 && g_skinTried && !g_skinOk) st = 8;
+
+    // Si faltan las imagenes, se usa la radio de una pieza.
+    if (st == 6 && !SkReady6(car->bg)) st = 1;
     if (st == 7 && !SkReady7()) st = 1;
     if (st == 8 && !SkReady8()) st = 1;
 
     g_skStyle = st;
+
+#ifdef TM_HIDE_BASE
+    g_skHideBase = (st != 0);
+#endif
 
 #ifdef TM_LAYOUT_HOOK
     {
@@ -947,13 +846,16 @@ static void SkinsOnDraw()
     }
 #endif
 
+    // Saca el texto de la radio normal ANTES de taparla (evita texto doble).
+    if (st != 0) SkFlushText();
+
     float t = (float)(NowMs() % 3600000LL) / 1000.0f;
 
     float bass = g_spkBass;
     if (!std::isfinite(bass) || bass < 0.0f) bass = 0.0f;
     if (bass > 1.0f) bass = 1.0f;
 
-    // Radio apagada: pantalla negra y solo el boton de encendido.
+    // Radio apagada: aparato sin luz y solo el boton de encendido.
     if (!g_radioOn)
     {
         if (st == 6)
@@ -976,24 +878,26 @@ static void SkinsOnDraw()
         }
         else if (st != 0)
         {
-            FillBox(SB(12.0f, 12.0f, 1068.0f, 268.0f), CRGBA(6, 6, 10, 255));
+            FillBox(SB(3.0f, 3.0f, 1077.0f, 277.0f), CRGBA(6, 6, 10, 255));
             DrawPowerButton();
         }
         return;
     }
 
-    float eh = t * 0.05f;
+    // Color fijo de este carro (verde, azul, rojo, morado).
+    static const float hues[4] = { 0.36f, 0.60f, 0.0f, 0.78f };
+    float hue = hues[car->color];
+    float eh = hue;
 
     switch (st)
     {
-        case 1: SkDrawPiece(t, bass, true, false); break;
-        case 2: SkDrawTouch(t, bass); break;
-        case 3: SkDrawNeon(t, bass); eh = t * 0.08f; break;
-        case 4: SkDrawPiece(t, bass, true, true); eh = 0.10f; break;
-        case 5: SkDrawOnda(t, bass); eh = t * 0.07f; break;
-        case 6: SkDrawTouchPng(t, bass, car, veh); eh = t * 0.05f; break;
-        case 7: SkDrawStereoPng(t, bass); break;
-        case 8: eh = SkDrawRadio2(t, bass); break;
+        case 1: SkDrawPiece(t, bass, false, hue); break;
+        case 3: SkDrawNeon(hue); break;
+        case 4: SkDrawPiece(t, bass, true, 0.10f); eh = 0.10f; break;
+        case 5: SkDrawOnda(t, bass, hue); break;
+        case 6: SkDrawTouchPng(t, bass, car->bg); break;
+        case 7: SkDrawStereoPng(t, car->color); break;
+        case 8: SkDrawRadio2(t, car->color); break;
         default: break;
     }
 
@@ -1002,7 +906,7 @@ static void SkinsOnDraw()
 
     // Los estilos con imagen ya traen su propio marco.
     if (st != 6 && st != 7 && st != 8)
-        SkFrame(t, bass);
+        SkFrame(t, bass, (st == 4) ? 0.10f : hue);
 }
 
 static void SkinsInstall()
@@ -1022,7 +926,7 @@ static void SkinsInstall()
         f = fopen(path, "w");
         if (f)
         {
-            fprintf(f, "9\n# 9=al azar por carro. O fija uno: 0 original, 1 una pieza, 2 tactil, 3 neon, 4 retro, 5 ondas, 6 tactil con imagenes, 7 estereo con luces, 8 estereo 2\n");
+            fprintf(f, "9\n# 9=al azar por carro. O fija uno: 0 original, 1 una pieza, 2 o 6 tactil, 3 neon, 4 retro, 5 ondas, 7 estereo con luces, 8 estereo 2\n");
             fclose(f);
         }
     }
