@@ -688,6 +688,9 @@ static void OnUserResume()
 // Ecualizador y radio oculta a pie.
 #include "eq.h"
 
+// Estilos de radio con luces de colores.
+#include "skins.h"
+
 ON_MOD_LOAD()
 {
     logger->SetTag("TrunkMusicVC");
@@ -696,9 +699,10 @@ ON_MOD_LOAD()
 
     HOOK(CTimer__Update, CTimer::Update);
     EqInstall(); // registra el dibujo y los toques
+    SkinsInstall(); // estilos de colores (va DESPUES de EqInstall)
     Events::userPauseEvent += OnUserPause;
     Events::userResumeEvent += OnUserResume;
 
-    Log("v0.10.1: cajuela, mas volumen, parlante.");
+    Log("v0.11.0: estilos de radio y luces de colores.");
     std::thread(PlayerThread).detach();
 }
