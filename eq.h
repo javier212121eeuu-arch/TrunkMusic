@@ -1,5 +1,5 @@
 // eq.h - Ecualizador de 3 barras bajo la radio, boton de encendido con luz azul,
-// bajo fuerte, efecto cajuela (cerrada = suave, abierta = fuerte).
+// sonido fuerte y claro, efecto cajuela (cerrada = suave, abierta = fuerte).
 // Se incluye en main.cpp DESPUES de radio.h y speaker.h. No cambia radio.h.
 #pragma once
 
@@ -11,12 +11,17 @@
 // ---------------- DATOS ----------------
 static std::atomic<float> g_tone[3];          // dB: bajo, medio, agudo
 static const float kToneMax = 12.0f;          // de -12 a +12
-static const float kExtraGain = 3.2f;         // VOLUMEN: sube este numero para mas fuerte
-static const float kBassBoost = 8.0f;         // dB extra de bajo, siempre
+static const float kExtraGain = 3.6f;         // VOLUMEN: sube este numero para mas fuerte
+static const float kBassBoost = 5.0f;         // dB extra de bajo, siempre
+static const float kTrebleBoost = 3.0f;       // dB extra de agudo (brillo)
+static const float kVoiceBoost = 3.0f;        // dB extra en 3 kHz (voces claras)
 static bool g_eqOpen = false;
 static int  g_eqDrag = -1;                    // barra que se esta moviendo
 static int  g_eqFinger = -1;
 static Box  g_eqBox, g_eqToggle, g_eqPreset[3], g_eqTrack[3];
+
+// Un estilo puede mover los botones: pone g_btn y devuelve true.
+static bool (*g_btnHook)() = nullptr;
 
 // ---------------- CAJUELA ----------------
 static const float kClosedGain = 0.55f;       // volumen con cajuela cerrada (1.0 = igual que abierta)
@@ -51,29 +56,32 @@ struct ToneSlot
 {
     void* node;
     float gain[3];
-    float z[3][2][2];
+    float z[4][2][2];  // bajo, medio, agudo, voces
     float lp[2];       // filtro de cajuela cerrada
     float openS;       // apertura suavizada (0 cerrada, 1 abierta)
+    float lim;         // ganancia del limitador
 };
 
 static float ToneClip(float x)
 {
     float a = fabsf(x);
-    if (a <= 0.9f) return x;
-    float y = 0.9f + 0.1f * tanhf((a - 0.9f) / 0.1f);
+    if (a <= 0.95f) return x;
+    float y = 0.95f + 0.05f * tanhf((a - 0.95f) / 0.05f);
     return x < 0.0f ? -y : y;
 }
 
-// type: 0 = bajo (shelf 120 Hz), 1 = medio (pico 1 kHz), 2 = agudo (shelf 6 kHz)
+// type: 0 = bajo (shelf 120 Hz), 1 = medio (pico 1 kHz),
+//       2 = agudo (shelf 6 kHz), 3 = voces (pico 3 kHz)
 static void ToneCoefs(int type, float db, float* c)
 {
-    float freq = (type == 0) ? 120.0f : (type == 1) ? 1000.0f : 6000.0f;
+    float freq = (type == 0) ? 120.0f : (type == 1) ? 1000.0f
+               : (type == 2) ? 6000.0f : 3000.0f;
     float A = powf(10.0f, db / 40.0f);
     float w = 6.2831853f * freq / g_engSr;
     float cw = cosf(w), sw = sinf(w);
     float b0, b1, b2, a0, a1, a2;
 
-    if (type == 1)
+    if (type == 1 || type == 3)
     {
         float al = sw / (2.0f * 0.8f);
         b0 = 1 + al * A;  b1 = -2 * cw;  b2 = 1 - al * A;
@@ -118,19 +126,22 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
         memset(s, 0, sizeof(*s));
         s->node = (void*)node;
         s->openS = 1.0f;
+        s->lim = 1.0f;
     }
 
     tmp.assign(in[0], in[0] + (size_t)frames * ch);
 
-    float c[3][5];
+    float c[4][5];
     float boost = 0.0f;
     for (int f = 0; f < 3; f++)
     {
-        float tgt = g_tone[f].load() + (f == 0 ? kBassBoost : 0.0f);
+        float fixedDb = (f == 0) ? kBassBoost : (f == 2) ? kTrebleBoost : 0.0f;
+        float tgt = g_tone[f].load() + fixedDb;
         s->gain[f] += 0.3f * (tgt - s->gain[f]);
         ToneCoefs(f, s->gain[f], c[f]);
         if (s->gain[f] > boost) boost = s->gain[f];
     }
+    ToneCoefs(3, kVoiceBoost, c[3]);
 
     // Baja un poco el nivel general cuando se sube una barra, para no distorsionar.
     float pre = kExtraGain * powf(10.0f, -boost * 0.5f / 20.0f);
@@ -145,14 +156,18 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
     float cutoff = kClosedCutoff + (20000.0f - kClosedCutoff) * op * op;
     bool useLp = op < 0.97f;
     float lpA = 1.0f - expf(-6.2831853f * cutoff / g_engSr);
+    float release = 1.0f - expf(-1.0f / (0.15f * g_engSr));
 
     for (ma_uint32 i = 0; i < frames; i++)
     {
+        float v[2] = { 0.0f, 0.0f };
+        float peak = 0.0f;
+
         for (ma_uint32 k = 0; k < ch && k < 2; k++)
         {
             float x = tmp[i * ch + k] * pre;
 
-            for (int f = 0; f < 3; f++)
+            for (int f = 0; f < 4; f++)
             {
                 float y = c[f][0] * x + s->z[f][k][0];
                 s->z[f][k][0] = c[f][1] * x - c[f][3] * y + s->z[f][k][1];
@@ -168,10 +183,16 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
             else
                 s->lp[k] = x;
 
-            x *= trunkGain;
-
-            tmp[i * ch + k] = ToneClip(x);   // evita que se rompa el sonido
+            v[k] = x;
+            if (fabsf(x) > peak) peak = fabsf(x);
         }
+
+        // Limitador: baja rapido en los golpes y vuelve suave (fuerte sin romper).
+        s->lim += (1.0f - s->lim) * release;
+        if (peak * s->lim > 0.95f) s->lim = 0.95f / peak;
+
+        for (ma_uint32 k = 0; k < ch && k < 2; k++)
+            tmp[i * ch + k] = ToneClip(v[k] * s->lim) * trunkGain;
     }
 
     const float* filtered[1] = { tmp.data() };
@@ -453,7 +474,7 @@ static void EqScanSymbols()
             while (a > 0 && (isalnum((unsigned char)chunk[a - 1]) || chunk[a - 1] == '_')) a--;
             size_t b = pos;
             while (b < chunk.size() && (isalnum((unsigned char)chunk[b]) || chunk[b] == '_')) b++;
-            if (b < chunk.size() && a >= 0 && chunk.compare(a, 2, "_Z") == 0 && b - a < 120)
+            if (b < chunk.size() && chunk.compare(a, 2, "_Z") == 0 && b - a < 120)
                 seen.insert(chunk.substr(a, b - a));
             pos = b;
         }
@@ -628,6 +649,31 @@ static void EqSetFromX(int i, float x)
     g_tone[i] = fmaxf(-kToneMax, fminf(kToneMax, v));
 }
 
+// Botones cuando un estilo los movio de lugar (misma accion que en radio.h).
+static void EqPressButton(int i)
+{
+    long long now = NowMs();
+    if (now - g_lastPress < 250) return;
+
+    g_lastPress = now;
+    g_flashBtn = i;
+    g_flashUntil = now + 150;
+
+    if (i == BTN_PREV)        g_cmd = 2;
+    else if (i == BTN_NEXT)   g_cmd = 1;
+    else if (i == BTN_PAUSE)  g_cmd = 3;
+    else if (i == BTN_VOLDOWN)
+    {
+        float v = g_userVol.load() - kUserVolStep;
+        g_userVol = (v < 0.0f) ? 0.0f : v;
+    }
+    else if (i == BTN_VOLUP)
+    {
+        float v = g_userVol.load() + kUserVolStep;
+        g_userVol = (v > kUserVolMax) ? kUserVolMax : v;
+    }
+}
+
 static void EqOnTouch(int action, int finger, int x, int y)
 {
     if (!g_inVeh.load() || !RadioVisible())
@@ -672,6 +718,7 @@ static void EqOnTouch(int action, int finger, int x, int y)
     if (action == 2)
     {
         EqLayout();
+        bool moved = g_btnHook && g_btnHook();
 
         if (EqInside(g_pwrBox, fx, fy))
         {
@@ -716,6 +763,31 @@ static void EqOnTouch(int action, int finger, int x, int y)
                 }
             }
             return;
+        }
+
+        if (moved && EqInside(g_panel, fx, fy))
+        {
+            for (int i = 0; i < BTN_COUNT; i++)
+                if (EqInside(g_btn[i], fx, fy))
+                {
+                    EqPressButton(i);
+                    return;
+                }
+
+            // Fuera de la esquina de tamano: solo mover el panel.
+            bool corner = fx >= g_panel.r - (g_panel.r - g_panel.l) * 0.13f &&
+                          fy >= g_panel.b - (g_panel.b - g_panel.t) * 0.16f;
+            if (!corner)
+            {
+                g_dragging = true;
+                g_resizing = false;
+                g_touchId = finger;
+                g_touchStartX = fx;
+                g_touchStartY = fy;
+                g_startPanelX = g_panelX;
+                g_startPanelY = g_panelY;
+                return;
+            }
         }
     }
 
