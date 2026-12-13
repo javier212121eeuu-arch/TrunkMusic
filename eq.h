@@ -13,12 +13,14 @@
 
 // ---------------- DATOS ----------------
 static std::atomic<float> g_tone[3];          // dB: bajo, medio, agudo
-static const float kToneMax = 12.0f;          // de -12 a +12
-static const float kExtraGain = 3.6f;         // VOLUMEN: sube este numero para mas fuerte
-static const float kBassBoost = 7.0f;         // dB extra de bajo, siempre
-static const float kSubBoost = 6.0f;          // dB extra de sub-bajo (60 Hz), siempre. Sube para mas "retumbe"
+static const float kToneMax = 15.0f;          // de -15 a +15
+static const float kExtraGain = 5.5f;         // VOLUMEN: sube este numero para mas fuerte
+static const float kBassBoost = 10.0f;        // dB extra de bajo, siempre
+static const float kSubBoost = 9.0f;          // dB extra de sub-bajo (60 Hz), siempre
 static const float kTrebleBoost = 3.0f;       // dB extra de agudo (brillo)
 static const float kVoiceBoost = 3.0f;        // dB extra en 3 kHz (voces claras)
+static const float kHarmDrive = 4.0f;         // fuerza de los armonicos del bajo
+static const float kHarmMix = 0.35f;          // cuanto armonico se suma (0 = nada)
 static bool g_eqOpen = false;
 static int  g_eqDrag = -1;                    // barra que se esta moviendo
 static int  g_eqFinger = -1;
@@ -28,8 +30,8 @@ static Box  g_eqBox, g_eqToggle, g_eqPreset[3], g_eqTrack[3];
 static bool (*g_btnHook)() = nullptr;
 
 // ---------------- CAJUELA ----------------
-static const float kClosedGain = 0.55f;       // volumen con cajuela cerrada (1.0 = igual que abierta)
-static const float kClosedCutoff = 1500.0f;   // Hz: con cajuela cerrada se oyen solo los graves/medios
+static const float kClosedGain = 0.70f;       // volumen con cajuela cerrada (1.0 = igual que abierta)
+static const float kClosedCutoff = 2200.0f;   // Hz: con cajuela cerrada se oyen solo los graves/medios
 static const int   kTrunkDoor = 1;            // 1 = cajuela (BOOT)
 
 typedef float (*FnDoorRatio)(void*, unsigned int);
@@ -62,6 +64,7 @@ struct ToneSlot
     float gain[3];
     float sub;         // ganancia suavizada del sub-bajo
     float z[5][2][2];  // bajo, medio, agudo, voces, sub-bajo
+    float bl[2][2];    // filtro que saca el bajo para crear armonicos
     float lp[2];       // filtro de cajuela cerrada
     float openS;       // apertura suavizada (0 cerrada, 1 abierta)
     float lim;         // ganancia del limitador
@@ -151,13 +154,17 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
     ToneCoefs(3, kVoiceBoost, c[3]);
 
     // Sub-bajo: siempre un poco, y mas si subes la barra BAJO.
-    float subTgt = kSubBoost + fmaxf(0.0f, g_tone[0].load()) * 0.6f;
+    float subTgt = kSubBoost + fmaxf(0.0f, g_tone[0].load()) * 0.8f;
     s->sub += 0.3f * (subTgt - s->sub);
     ToneCoefs(4, s->sub, c[4]);
     if (s->sub > boost) boost = s->sub;
 
-    // Baja un poco el nivel general cuando se sube una barra, para no distorsionar.
-    float pre = kExtraGain * powf(10.0f, -boost * 0.5f / 20.0f);
+    // Baja menos el nivel general al subir una barra (el limitador cuida que no rompa).
+    float pre = kExtraGain * powf(10.0f, -boost * 0.3f / 20.0f);
+
+    // Armonicos del bajo: hacen que el bajo se OIGA en bocinas de celular y audifonos.
+    float aB = 1.0f - expf(-6.2831853f * 130.0f / g_engSr);
+    float hmix = kHarmMix * (1.0f + fmaxf(0.0f, g_tone[0].load()) / kToneMax);
 
     // Cajuela: apertura de ESTE carro (la calcula EqFollowCars).
     TapNode* tn = (TapNode*)node;
@@ -179,6 +186,11 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
         for (ma_uint32 k = 0; k < ch && k < 2; k++)
         {
             float x = tmp[i * ch + k] * pre;
+
+            // Saca el bajo, lo satura y lo suma (crea armonicos que si se escuchan).
+            s->bl[k][0] += aB * (x - s->bl[k][0]);
+            s->bl[k][1] += aB * (s->bl[k][0] - s->bl[k][1]);
+            x += tanhf(s->bl[k][1] * kHarmDrive) * hmix;
 
             for (int f = 0; f < 5; f++)
             {
@@ -760,7 +772,7 @@ static void EqOnTouch(int action, int finger, int x, int y)
         if (g_eqOpen && EqInside(g_eqBox, fx, fy))
         {
             // NORMAL, BAJO+ (retumbe fuerte), MEDIO
-            static const float preset[3][3] = { {0, 0, 0}, {12, -1, 3}, {-2, 6, 0} };
+            static const float preset[3][3] = { {0, 0, 0}, {15, -1, 3}, {-2, 6, 0} };
 
             for (int i = 0; i < 3; i++)
             {
