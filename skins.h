@@ -1,4 +1,4 @@
-// skins.h v7 - Los 4 estilos con imagenes PNG (se dibuja ENCIMA de la radio).
+// skins.h v8 - Los 4 estilos con imagenes PNG y cambio de color (se dibuja ENCIMA de la radio).
 // Se incluye en main.cpp DESPUES de eq.h.
 //
 // Estilos que quedan:
@@ -10,9 +10,13 @@
 //
 // Se quitaron: radio de una pieza, PRO, neon, retro, ondas y el marco metalico.
 //
+// COLORES: cambian solos (suave) y tambien puedes cambiarlos TOCANDO la pantalla
+// de la radio (un toque corto en una zona libre). No altera los efectos de luz
+// (RESPIRAR, TITILAR, CARGA, BAJO): esos siguen igual, solo cambia el color.
+//
 // Archivo de ajuste: TrunkMusicEstilos.cfg  ->  "9 1"
 //   primer numero : 9 = al azar por carro | 6, 7, 8 o 10 = fijo
-//   segundo numero: 1 = los colores/fondos cambian solos | 0 = cada carro deja su color fijo
+//   segundo numero: 1 = los colores/fondos cambian solos (y con toque) | 0 = solo con toque
 //
 // Imagenes (PNG) junto a TrunkMusicSkin.png o en "TrunkMusic imagenes":
 //   tm_tactil.png, tm_fondo1.png a tm_fondo4.png,
@@ -37,8 +41,20 @@ static int g_skStyle = 0;
 static int g_skFixed = -1;    // -1 = al azar por carro
 static bool g_skCycle = true; // colores y fondos que cambian solos
 
+// Cambio suave de un color (o fondo) al siguiente. Cada carro lleva el suyo.
+struct SkFade
+{
+    int cur = 0;          // el de ahora
+    int nxt = 0;          // el que viene
+    float f = 0.0f;       // avance de la mezcla (0 a 1)
+    float timer = 0.0f;   // segundos quieto
+    float len = 3.0f;     // segundos que dura esta mezcla
+    bool go = false;      // true = mezclando
+    long long last = 0;
+};
+
 // on = la radio de ESTE carro esta encendida.
-struct SkCar { void* veh; int style; int bg; int color; bool on; };
+struct SkCar { void* veh; int style; int bg; int color; bool on; SkFade cf; SkFade bf; };
 static SkCar g_skCars[16];
 static int g_skCarN = 0;
 static int g_skNext = 0;
@@ -56,6 +72,10 @@ static SkCar* SkCarFor(void* veh)
     g_skCars[slot].bg = (int)(g_skRng() % 4u);
     g_skCars[slot].color = (int)(g_skRng() % 4u);
     g_skCars[slot].on = false;   // carro nuevo: radio apagada
+    g_skCars[slot].cf = SkFade();
+    g_skCars[slot].cf.cur = g_skCars[slot].color;
+    g_skCars[slot].bf = SkFade();
+    g_skCars[slot].bf.cur = g_skCars[slot].bg;
     Log("SKINS: carro nuevo -> estilo " + std::to_string(g_skCars[slot].style) +
         " fondo " + std::to_string(g_skCars[slot].bg) +
         " color " + std::to_string(g_skCars[slot].color));
@@ -112,27 +132,58 @@ static float SkSmooth(float x)
     return x * x * (3.0f - 2.0f * x);
 }
 
-// Pasa de la opcion "base" a la siguiente poco a poco.
-// dwell = segundos quietos, fade = segundos de mezcla, n = cuantas opciones hay.
+// Avanza el cambio de color. n = cuantas opciones hay.
 // a = la de ahora, b = la que viene, f = cuanto se ha mezclado (0 a 1).
-static void SkMix(float t, int base, int n, float dwell, float fade,
-                  int& a, int& b, float& f)
+// Con autoOn = false solo cambia cuando tocas la pantalla.
+static void SkFadeStep(SkFade& d, bool autoOn, float dwell, float fade, int n,
+                       int& a, int& b, float& f)
 {
-    if (!g_skCycle)
+    long long now = NowMs();
+    float dt = d.last ? (float)(now - d.last) / 1000.0f : 0.0f;
+    d.last = now;
+    if (dt < 0.0f) dt = 0.0f;
+    if (dt > 0.25f) dt = 0.25f;   // si el dibujo se detuvo, no da saltos
+
+    if (!d.go)
     {
-        a = b = base % n;
-        f = 0.0f;
-        return;
+        if (autoOn)
+        {
+            d.timer += dt;
+            if (d.timer >= dwell)
+            {
+                d.go = true;
+                d.nxt = (d.cur + 1) % n;
+                d.f = 0.0f;
+                d.len = fade;
+            }
+        }
+    }
+    else
+    {
+        d.f += dt / d.len;
+        if (d.f >= 1.0f)
+        {
+            d.cur = d.nxt;
+            d.f = 0.0f;
+            d.go = false;
+            d.timer = 0.0f;
+        }
     }
 
-    float span = dwell + fade;
-    float u = t / span;
-    int k = (int)floorf(u);
-    float r = (u - (float)k) * span;
+    a = d.cur % n;
+    b = d.go ? (d.nxt % n) : a;
+    f = d.go ? SkSmooth(d.f) : 0.0f;
+}
 
-    a = (base + k) % n;
-    b = (a + 1) % n;
-    f = (r < dwell) ? 0.0f : SkSmooth((r - dwell) / fade);
+// Cambio a mano: pasa YA al siguiente color (mezcla rapida).
+static void SkFadeKick(SkFade& d, int n)
+{
+    if (d.go) d.cur = d.nxt;
+    d.nxt = (d.cur + 1) % n;
+    d.go = true;
+    d.f = 0.0f;
+    d.timer = 0.0f;
+    d.len = 0.5f;
 }
 
 // ---------------- IMAGENES PNG ----------------
@@ -662,14 +713,14 @@ static void SkBgLayer(int idx, float t, float bass, float ph, uint8_t alpha)
 }
 
 // Marco PNG y atras el fondo, que se mezcla solo con el siguiente.
-static void SkDrawTouchPng(float t, float bass, int bg, CRGBA& accent)
+static void SkDrawTouchPng(float t, float bass, SkCar* car, CRGBA& accent)
 {
     // Tapa lo que dibuja la radio normal.
     FillBox(SB(3.0f, 3.0f, 1077.0f, 277.0f), CRGBA(4, 6, 12, 255));
 
     int a, b;
     float f;
-    SkMix(t, bg, 4, 14.0f, 4.0f, a, b, f);
+    SkFadeStep(car->bf, g_skCycle, 14.0f, 4.0f, 4, a, b, f);
 
     SkBgLayer(1 + a, t, bass, 0.0f, 255);
     if (f > 0.003f)
@@ -712,14 +763,14 @@ static void SkDrawTouchPng(float t, float bass, int bg, CRGBA& accent)
 }
 
 // ---------------- ESTILO 7: ESTEREO CON LUCES ----------------
-static void SkDrawStereoPng(float t, int base, CRGBA& col)
+static void SkDrawStereoPng(float t, SkCar* car, CRGBA& col)
 {
     float sx = (g_panel.r - g_panel.l) / kSkinW;
     float sy = (g_panel.b - g_panel.t) / kSkinH;
 
     int a, b;
     float f;
-    SkMix(t, base, 4, 9.0f, 3.0f, a, b, f);
+    SkFadeStep(car->cf, g_skCycle, 9.0f, 3.0f, 4, a, b, f);
     col = SkMixCol(a, b, f);
 
     // Tapa lo que dibuja la radio normal.
@@ -783,14 +834,14 @@ static void SkDrawStereoPng(float t, int base, CRGBA& col)
 }
 
 // ---------------- ESTILO 8: ESTEREO 2 (luces sobre el aparato) ----------------
-static void SkDrawRadio2(float t, int base, CRGBA& col)
+static void SkDrawRadio2(float t, SkCar* car, CRGBA& col)
 {
     float sx = (g_panel.r - g_panel.l) / kSkinW;
     float sy = (g_panel.b - g_panel.t) / kSkinH;
 
     int a, b;
     float f;
-    SkMix(t, base, 4, 9.0f, 3.0f, a, b, f);
+    SkFadeStep(car->cf, g_skCycle, 9.0f, 3.0f, 4, a, b, f);
     col = SkMixCol(a, b, f);
 
     // Tapa lo que dibuja la radio normal.
@@ -870,11 +921,11 @@ static void SkSonyPower(const CRGBA& on)
     FillBox(cx - bw, cy - r * 0.95f, cx + bw, cy - r * 0.10f, col);
 }
 
-static void SkDrawSony(float t, int base, CRGBA& col)
+static void SkDrawSony(float t, SkCar* car, CRGBA& col)
 {
     int a, b;
     float f;
-    SkMix(t, base, 4, 9.0f, 3.0f, a, b, f);
+    SkFadeStep(car->cf, g_skCycle, 9.0f, 3.0f, 4, a, b, f);
     col = SkMixCol(a, b, f);
 
     // Tapa lo que dibuja la radio normal.
@@ -980,6 +1031,68 @@ static void SkVolume(const CRGBA& col)
     }
 }
 
+// ---------------- TOQUE PARA CAMBIAR COLOR ----------------
+static SkCar* g_skCur = nullptr;   // carro de la radio que se ve
+
+static bool SkIn(const Box& b, float x, float y)
+{
+    return x >= b.l && x <= b.r && y >= b.t && y <= b.b;
+}
+
+// Un toque corto (sin arrastrar) en una zona libre de la radio = siguiente color.
+static void SkOnTouch(int action, int finger, int x, int y)
+{
+    static int fid = -1;
+    static long long t0 = 0;
+    static float x0 = 0.0f, y0 = 0.0f;
+
+    if (!g_skCur || g_skStyle == 0 || !g_radioOn || !g_inVeh.load() || !RadioVisible())
+    {
+        fid = -1;
+        return;
+    }
+
+    float fx = (float)x, fy = (float)y;
+
+    if (action == 2)
+    {
+        if (!SkIn(g_panel, fx, fy)) return;
+
+        // Fuera de botones, EQ, encendido y la esquina de tamano.
+        for (int i = 0; i < BTN_COUNT; i++)
+            if (SkIn(g_btn[i], fx, fy)) return;
+        if (SkIn(g_eqToggle, fx, fy) || SkIn(g_pwrBox, fx, fy)) return;
+
+        float pw = g_panel.r - g_panel.l;
+        float ph = g_panel.b - g_panel.t;
+        if (fx >= g_panel.r - pw * 0.13f && fy >= g_panel.b - ph * 0.16f) return;
+
+        fid = finger;
+        t0 = NowMs();
+        x0 = fx;
+        y0 = fy;
+        return;
+    }
+
+    if (fid != finger) return;
+
+    if (action == 3)
+    {
+        float dx = fx - x0, dy = fy - y0;
+        if (dx * dx + dy * dy > 14.0f * 14.0f) fid = -1;   // arrastre: no es toque
+        return;
+    }
+
+    // Fin del toque.
+    if (NowMs() - t0 < 350)
+    {
+        SkFadeKick(g_skCur->cf, 4);
+        SkFadeKick(g_skCur->bf, 4);
+        Log("SKINS: color cambiado con un toque.");
+    }
+    fid = -1;
+}
+
 // ---------------- DIBUJO ----------------
 static void SkinsOnDraw()
 {
@@ -993,6 +1106,7 @@ static void SkinsOnDraw()
     {
         s_wasIn = false;
         g_skStyle = 0;
+        g_skCur = nullptr;
         return;
     }
 
@@ -1008,6 +1122,7 @@ static void SkinsOnDraw()
     g_skBudget = 1;
 
     SkCar* car = SkCarFor(veh);
+    g_skCur = car;
 
     // Radio de ESTE carro: al montarte recupera como la dejaste.
     // Un carro nuevo empieza apagado (su musica ya nace en pausa).
@@ -1053,10 +1168,10 @@ static void SkinsOnDraw()
 
     CRGBA ac(120, 200, 255, 255);
 
-    if (st == 6)      SkDrawTouchPng(t, bass, car->bg, ac);
-    else if (st == 7) SkDrawStereoPng(t, car->color, ac);
-    else if (st == 10) SkDrawSony(t, car->color, ac);
-    else              SkDrawRadio2(t, car->color, ac);
+    if (st == 6)      SkDrawTouchPng(t, bass, car, ac);
+    else if (st == 7) SkDrawStereoPng(t, car, ac);
+    else if (st == 10) SkDrawSony(t, car, ac);
+    else              SkDrawRadio2(t, car, ac);
 
     if (st == 10)
     {
@@ -1088,7 +1203,7 @@ static void SkinsInstall()
         if (f)
         {
             fprintf(f, "9 1\n# Primer numero: 9 = al azar por carro. Fijo: 6 tactil, 7 estereo con luces, 8 estereo 2, 10 Sony\n"
-                       "# Segundo numero: 1 = colores y fondos cambian solos, 0 = color fijo por carro\n");
+                       "# Segundo numero: 1 = colores y fondos cambian solos (y con toque), 0 = solo con toque\n");
             fclose(f);
         }
     }
@@ -1100,4 +1215,5 @@ static void SkinsInstall()
 
     g_btnHook = SkStereoButtons;
     Events::drawHudEvent += SkinsOnDraw;
+    Events::touchScreenEvent += SkOnTouch;   // va DESPUES de EqInstall
 }
