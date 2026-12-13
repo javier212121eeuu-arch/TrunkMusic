@@ -1,4 +1,4 @@
-// speaker.h - parlante + conos, parlante SIN colision
+// speaker.h - parlante sin colision + conos + garaje
 #pragma once
 
 #define SpeakerTick SpeakerTickBase
@@ -6,18 +6,19 @@
 #undef SpeakerTick
 
 #include "conos.h"
+#include "garaje.h"
 
 static void SpkSinColision(SpkObj& o)
 {
-    // Solo si el objeto sigue vivo
     if (!o.e || *(void**)o.e != o.vt) return;
     uint32_t* flags = (uint32_t*)((char*)o.e + 40);
-    *flags &= ~1u;   // bit 0 = usa colision
+    *flags &= ~1u;
 }
 
 static void SpeakerTick()
 {
-    SpeakerTickBase();  // tu parlante (marco + cono)
+    GarajeTick();       // botones del garaje
+    SpeakerTickBase();  // tu parlante
 
     for (int i = 0; i < g_spkCount; i++)
     {
@@ -25,5 +26,5 @@ static void SpeakerTick()
         SpkSinColision(g_spk[i].cone);
     }
 
-    ConosTick();        // conos_1, cono_2... del carro
+    ConosTick();        // conos del carro
 }
