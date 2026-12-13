@@ -1,6 +1,9 @@
 // eq.h - Ecualizador de 3 barras bajo la radio, boton de encendido con luz azul,
 // sonido fuerte y claro, efecto cajuela (cerrada = suave, abierta = fuerte).
 // Se incluye en main.cpp DESPUES de radio.h y speaker.h. No cambia radio.h.
+//
+// Cambios v2: bajo exagerado (sub-bajo de 60 Hz que sube mas cuando subes la barra BAJO)
+// y preset BAJO+ mas fuerte.
 #pragma once
 
 #include <cmath>
@@ -12,7 +15,8 @@
 static std::atomic<float> g_tone[3];          // dB: bajo, medio, agudo
 static const float kToneMax = 12.0f;          // de -12 a +12
 static const float kExtraGain = 3.6f;         // VOLUMEN: sube este numero para mas fuerte
-static const float kBassBoost = 5.0f;         // dB extra de bajo, siempre
+static const float kBassBoost = 7.0f;         // dB extra de bajo, siempre
+static const float kSubBoost = 6.0f;          // dB extra de sub-bajo (60 Hz), siempre. Sube para mas "retumbe"
 static const float kTrebleBoost = 3.0f;       // dB extra de agudo (brillo)
 static const float kVoiceBoost = 3.0f;        // dB extra en 3 kHz (voces claras)
 static bool g_eqOpen = false;
@@ -56,7 +60,8 @@ struct ToneSlot
 {
     void* node;
     float gain[3];
-    float z[4][2][2];  // bajo, medio, agudo, voces
+    float sub;         // ganancia suavizada del sub-bajo
+    float z[5][2][2];  // bajo, medio, agudo, voces, sub-bajo
     float lp[2];       // filtro de cajuela cerrada
     float openS;       // apertura suavizada (0 cerrada, 1 abierta)
     float lim;         // ganancia del limitador
@@ -71,19 +76,21 @@ static float ToneClip(float x)
 }
 
 // type: 0 = bajo (shelf 120 Hz), 1 = medio (pico 1 kHz),
-//       2 = agudo (shelf 6 kHz), 3 = voces (pico 3 kHz)
+//       2 = agudo (shelf 6 kHz), 3 = voces (pico 3 kHz),
+//       4 = sub-bajo (pico 60 Hz)
 static void ToneCoefs(int type, float db, float* c)
 {
     float freq = (type == 0) ? 120.0f : (type == 1) ? 1000.0f
-               : (type == 2) ? 6000.0f : 3000.0f;
+               : (type == 2) ? 6000.0f : (type == 3) ? 3000.0f : 60.0f;
     float A = powf(10.0f, db / 40.0f);
     float w = 6.2831853f * freq / g_engSr;
     float cw = cosf(w), sw = sinf(w);
     float b0, b1, b2, a0, a1, a2;
 
-    if (type == 1 || type == 3)
+    if (type == 1 || type == 3 || type == 4)
     {
-        float al = sw / (2.0f * 0.8f);
+        float q = (type == 4) ? 0.9f : 0.8f;
+        float al = sw / (2.0f * q);
         b0 = 1 + al * A;  b1 = -2 * cw;  b2 = 1 - al * A;
         a0 = 1 + al / A;  a1 = -2 * cw;  a2 = 1 - al / A;
     }
@@ -131,7 +138,7 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
 
     tmp.assign(in[0], in[0] + (size_t)frames * ch);
 
-    float c[4][5];
+    float c[5][5];
     float boost = 0.0f;
     for (int f = 0; f < 3; f++)
     {
@@ -142,6 +149,12 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
         if (s->gain[f] > boost) boost = s->gain[f];
     }
     ToneCoefs(3, kVoiceBoost, c[3]);
+
+    // Sub-bajo: siempre un poco, y mas si subes la barra BAJO.
+    float subTgt = kSubBoost + fmaxf(0.0f, g_tone[0].load()) * 0.6f;
+    s->sub += 0.3f * (subTgt - s->sub);
+    ToneCoefs(4, s->sub, c[4]);
+    if (s->sub > boost) boost = s->sub;
 
     // Baja un poco el nivel general cuando se sube una barra, para no distorsionar.
     float pre = kExtraGain * powf(10.0f, -boost * 0.5f / 20.0f);
@@ -167,7 +180,7 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
         {
             float x = tmp[i * ch + k] * pre;
 
-            for (int f = 0; f < 4; f++)
+            for (int f = 0; f < 5; f++)
             {
                 float y = c[f][0] * x + s->z[f][k][0];
                 s->z[f][k][0] = c[f][1] * x - c[f][3] * y + s->z[f][k][1];
@@ -746,7 +759,8 @@ static void EqOnTouch(int action, int finger, int x, int y)
 
         if (g_eqOpen && EqInside(g_eqBox, fx, fy))
         {
-            static const float preset[3][3] = { {0, 0, 0}, {9, 0, 2}, {-2, 6, 0} };
+            // NORMAL, BAJO+ (retumbe fuerte), MEDIO
+            static const float preset[3][3] = { {0, 0, 0}, {12, -1, 3}, {-2, 6, 0} };
 
             for (int i = 0; i < 3; i++)
             {
