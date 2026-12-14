@@ -13,13 +13,13 @@
 // ---------------- DATOS ----------------
 static std::atomic<float> g_tone[3];          // dB: bajo, medio, agudo
 static const float kToneMax = 15.0f;          // de -15 a +15
-static const float kExtraGain = 3.8f;         // VOLUMEN: sube este numero para mas fuerte
-static const float kBassBoost = 3.0f;         // dB extra de bajo, siempre
-static const float kSubBoost = 2.0f;          // dB extra de sub-bajo (60 Hz), siempre
-static const float kTrebleBoost = 3.0f;       // dB extra de agudo (brillo)
-static const float kVoiceBoost = 3.0f;        // dB extra en 3 kHz (voces claras)
-static const float kHarmDrive = 2.0f;         // fuerza de los armonicos del bajo
-static const float kHarmMix = 0.12f;          // cuanto armonico se suma (0 = nada)
+static const float kExtraGain = 4.2f;         // pequeno aumento de nivel percibido
+static const float kBassBoost = 1.5f;         // refuerzo moderado para no tapar medios
+static const float kSubBoost = 0.8f;          // sub-bajo controlado
+static const float kTrebleBoost = 1.5f;       // brillo moderado
+static const float kVoiceBoost = 1.8f;        // presencia vocal sin dureza
+static const float kHarmDrive = 1.5f;         // armonicos suaves del bajo
+static const float kHarmMix = 0.08f;          // mezcla contenida para evitar sonido embarrado
 static bool g_eqOpen = false;
 static int  g_eqDrag = -1;                    // barra que se esta moviendo
 static int  g_eqFinger = -1;
@@ -151,7 +151,7 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
         float tgt = g_tone[f].load() + fixedDb;
         s->gain[f] += 0.3f * (tgt - s->gain[f]);
         ToneCoefs(f, s->gain[f], c[f]);
-        if (s->gain[f] > boost) boost = s->gain[f];
+        boost += fmaxf(0.0f, s->gain[f]);
     }
     ToneCoefs(3, kVoiceBoost, c[3]);
 
@@ -159,10 +159,10 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
     float subTgt = kSubBoost + fmaxf(0.0f, g_tone[0].load()) * 0.4f;
     s->sub += 0.3f * (subTgt - s->sub);
     ToneCoefs(4, s->sub, c[4]);
-    if (s->sub > boost) boost = s->sub;
+    boost += fmaxf(0.0f, s->sub);
 
-    // Baja menos el nivel general al subir una barra (el limitador cuida que no rompa).
-    float pre = kExtraGain * powf(10.0f, -boost * 0.3f / 20.0f);
+    // Compensa las bandas elevadas antes del limitador para conservar margen.
+    float pre = kExtraGain * powf(10.0f, -boost * 0.78f / 20.0f);
 
     // Armonicos del bajo: hacen que el bajo se OIGA en bocinas de celular y audifonos.
     float aB = 1.0f - expf(-6.2831853f * 130.0f / g_engSr);
@@ -663,7 +663,7 @@ static void EqOnDraw()
     FillBox(g_eqBox, CRGBA(8, 12, 22, 225));
 
     static const char* preset[3] = { "NORMAL", "BAJO+", "AGUDO+" };
-    static const char* name[3] = { "VOLUMEN", "GRAVES", "AGUDOS" };
+    static const char* name[3] = { "MEDIOS", "GRAVES", "AGUDOS" };
 
     for (int i = 0; i < 3; i++)
     {
@@ -673,9 +673,9 @@ static void EqOnDraw()
 
         const Box& t = g_eqTrack[i];
         float cy = (t.t + t.b) * 0.5f;
-        float v = (i == 0) ? g_userVol.load() * 100.0f
+        float v = (i == 0) ? g_tone[1].load()
                           : (i == 1) ? g_tone[0].load() : g_tone[2].load();
-        float norm = (i == 0) ? (v / 100.0f) : ((v + 12.0f) / 24.0f);
+        float norm = (v + 12.0f) / 24.0f;
         norm = fmaxf(0.0f, fminf(1.0f, norm));
         float knob = t.l + norm * (t.r - t.l);
 
@@ -684,8 +684,7 @@ static void EqOnDraw()
         FillCircle(knob, cy, (t.b - t.t) * 0.30f, CRGBA(170, 220, 255, 255));
 
         char val[16];
-        if (i == 0) snprintf(val, sizeof(val), "%d%%", (int)lroundf(v));
-        else snprintf(val, sizeof(val), "%+d dB", (int)lroundf(v));
+        snprintf(val, sizeof(val), "%+d dB", (int)lroundf(v));
         EqText(g_eqBox.l + w * 0.03f, cy, name[i]);
         EqText(g_eqBox.l + w * 0.85f, cy, val);
     }
@@ -702,12 +701,13 @@ static void EqSetFromX(int i, float x)
     const Box& t = g_eqTrack[i];
     float norm = (x - t.l) / (t.r - t.l);
     norm = fmaxf(0.0f, fminf(1.0f, norm));
+    float db = -12.0f + norm * 24.0f;
     if (i == 0)
-        g_userVol = norm; // volumen de 0 a 100%
+        g_tone[1] = db; // medios
     else if (i == 1)
-        g_tone[0] = -12.0f + norm * 24.0f; // graves
+        g_tone[0] = db; // graves
     else
-        g_tone[2] = -12.0f + norm * 24.0f; // agudos
+        g_tone[2] = db; // agudos
 }
 
 // Botones cuando un estilo los movio de lugar (misma accion que en radio.h).
@@ -808,7 +808,7 @@ static void EqOnTouch(int action, int finger, int x, int y)
         if (g_eqOpen && EqInside(g_eqBox, fx, fy))
         {
             // Presets rapidos y controles de volumen/graves/agudos.
-            static const float preset[3][3] = { {0, 0, 0}, {7, -1, 2}, {0, 0, 8} };
+            static const float preset[3][3] = { {0, 0, 0}, {5, -2, 2}, {1, 1, 5} };
 
             for (int i = 0; i < 3; i++)
             {
