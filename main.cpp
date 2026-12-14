@@ -73,7 +73,7 @@ static std::vector<std::string> ListSongs(const std::string& dir)
     while (dirent* en = readdir(d))
     {
         const char* n = en->d_name;
-        if (HasExt(n, ".mp3") || HasExt(n, ".wav") || HasExt(n, ".flac"))
+        if (HasExt(n, ".mp3") || HasExt(n, ".wav") || HasExt(n, ".flac") || HasExt(n, ".ogg"))
             out.push_back(dir + "/" + n);
     }
     closedir(d);
@@ -316,15 +316,26 @@ static void PlayerThread()
     std::this_thread::sleep_for(std::chrono::seconds(5));
 
     ma_engine engine;
-    if (ma_engine_init(NULL, &engine) != MA_SUCCESS)
+    ma_result engineResult = MA_ERROR;
+    while (engineResult != MA_SUCCESS)
     {
-        Log("ERROR: no se pudo iniciar el audio.");
-        return;
+        engineResult = ma_engine_init(NULL, &engine);
+        if (engineResult != MA_SUCCESS)
+        {
+            Log("ERROR: no se pudo iniciar el audio; nuevo intento en 3 segundos.");
+            std::this_thread::sleep_for(std::chrono::seconds(3));
+        }
     }
     Log("Audio iniciado.");
 
     g_engCh = ma_engine_get_channels(&engine);
     g_engSr = (float)ma_engine_get_sample_rate(&engine);
+    if (g_engCh == 0) g_engCh = 2;
+    if (!std::isfinite(g_engSr) || g_engSr < 8000.0f)
+    {
+        g_engSr = 44100.0f;
+        Log("Audio: frecuencia no valida; se usa 44100 Hz para el analizador.");
+    }
 
     const std::string musicDir = std::string(kBaseDir) + "/Music";
     std::vector<std::string> songs = ListSongs(musicDir);
