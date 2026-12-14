@@ -71,6 +71,7 @@ struct SpkObj
     bool  rwOk = false;
     int   rwWait = 0;
     int   rwTries = 0;
+    int   retryWaitFrames = 0; // espera antes de recrear un objeto invalidado por el juego
     float addX = 0.0f, addY = 0.0f, addZ = 0.0f;
     int   reAddCnt = 0;
 };
@@ -464,8 +465,9 @@ static void SpkCreateObj(SpkObj& o, const char* tag)
     char b[160];
     if (!o.e)
     {
-        snprintf(b, sizeof(b), "SPK: %s (modelo %d): CObject::Create devolvio null.", tag, o.model);
+        snprintf(b, sizeof(b), "SPK: %s (modelo %d): CObject::Create devolvio null; reintento limitado.", tag, o.model);
         Log(b);
+        o.retryWaitFrames = 180;
         return;
     }
 
@@ -478,9 +480,35 @@ static void SpkCreateObj(SpkObj& o, const char* tag)
 
 // Procesa UN parlante. vis=false lo manda bajo el mapa (otro carro o quitado del cfg).
 // CMatrix: right en [0..2], adelante en [4..6], arriba en [8..10], posicion en [12..14]
+static void SpkInvalidateObj(SpkObj& o)
+{
+    // Nunca volver a consultar el objeto viejo: el juego pudo liberar esa memoria.
+    o.e = nullptr;
+    o.vt = nullptr;
+    o.inWorld = false;
+    o.rwOk = false;
+    o.noMat = false;
+    o.tried = true;
+    o.retryWaitFrames = 180;
+    o.rwWait = 0;
+    o.rwTries = 0;
+}
+
+static void SpkRetryGate(SpkObj& o)
+{
+    if (!o.e && o.tried && o.retryWaitFrames > 0)
+    {
+        --o.retryWaitFrames;
+        if (o.retryWaitFrames == 0)
+            o.tried = false;
+    }
+}
+
 static void SpkTickSlot(SpkSlot& s, const float* cm, bool vis, bool haveVeh)
 {
     SpkParams& p = s.p;
+    SpkRetryGate(s.frame);
+    SpkRetryGate(s.cone);
     if (p.marco <= 0) return;
 
     char tagF[48], tagC[48];
@@ -520,15 +548,22 @@ static void SpkTickSlot(SpkSlot& s, const float* cm, bool vis, bool haveVeh)
         Log(std::string("SPK: ") + p.name + ": cono=0 -> solo marco, nada late.");
     }
 
-    // Proteccion: si el juego libero o cambio el objeto (reinicio, muerte, etc.),
-    // no se vuelve a tocar y se crea de nuevo.
-    if ((s.frame.e && *(void**)s.frame.e != s.frame.vt) ||
-        (s.cone.e && *(void**)s.cone.e != s.cone.vt))
+    // Si el juego invalida un objeto, se deja de tocar inmediatamente y se espera
+    // antes de recrearlo. Esto evita bucles de liberar/crear en cada frame.
+    bool frameInvalid = s.frame.e && *(void**)s.frame.e != s.frame.vt;
+    bool coneInvalid = s.cone.e && *(void**)s.cone.e != s.cone.vt;
+    if (frameInvalid)
     {
-        Log(std::string("SPK: ") + p.name + ": el juego libero el objeto, se vuelve a crear.");
-        s.frame = SpkObj();
-        s.cone = SpkObj();
+        Log(std::string("SPK: ") + p.name + ": marco invalidado por el juego; pausa de recreacion.");
+        SpkInvalidateObj(s.frame);
+        SpkInvalidateObj(s.cone);
         s.noConeLogged = false;
+        return;
+    }
+    if (coneInvalid)
+    {
+        Log(std::string("SPK: ") + p.name + ": cono invalidado por el juego; pausa de recreacion.");
+        SpkInvalidateObj(s.cone);
         return;
     }
 
@@ -690,7 +725,7 @@ static void SpeakerTick()
     if (!g_cmValid) return;
 
     // ---- 3) Cada parlante ----
-    bool logNow = (++g_spkLogCnt >= 60);
+    bool logNow = (++g_spkLogCnt >= 300); // diagnostico cada ~5 s, no cada segundo
     if (logNow) g_spkLogCnt = 0;
 
     for (int i = 0; i < g_spkCount; i++)

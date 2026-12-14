@@ -12,7 +12,8 @@
 //
 // COLORES: cambian solos (suave) y tambien puedes cambiarlos TOCANDO la pantalla
 // de la radio (un toque corto en una zona libre). No altera los efectos de luz
-// (RESPIRAR, TITILAR, CARGA, BAJO): esos siguen igual, solo cambia el color.
+// (RESPIRAR, TITILAR, CARGA, BAJO, LATIDO, BARRIDO, DOBLE PULSO y DESTELLO SUAVE):
+// esos siguen igual, solo cambia el color.
 //
 // Archivo de ajuste: TrunkMusicEstilos.cfg  ->  "9 1"
 //   primer numero : 9 = al azar por carro | 6, 7, 8 o 10 = fijo

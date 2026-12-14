@@ -46,8 +46,11 @@ static const float kPwrR = 15.0f;             // radio del boton
 
 static const long long kLongPressMs = 600;    // mantener para cambiar el efecto
 
-static const int   kLightCount = 4;
-static const char* kLightName[kLightCount] = { "RESPIRAR", "TITILAR", "CARGA", "BAJO" };
+static const int   kLightCount = 8;
+static const char* kLightName[kLightCount] = {
+    "RESPIRAR", "TITILAR", "CARGA", "BAJO",
+    "LATIDO", "BARRIDO", "DOBLE PULSO", "DESTELLO SUAVE"
+};
 
 static bool      g_radioOn = true;
 static int       g_lightFx = 0;
@@ -119,7 +122,6 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
 {
     static ToneSlot slots[32];
     static int nextSlot = 0;
-    static std::vector<float> tmp;
 
     ma_uint32 frames = *inCount < *outCount ? *inCount : *outCount;
     ma_uint32 ch = g_engCh;
@@ -138,8 +140,18 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
         s->lim = 1.0f;
     }
 
-    tmp.assign(in[0], in[0] + (size_t)frames * ch);
+    // Procesa directamente el buffer de salida. Evita asignaciones y
+    // posibles realocaciones de std::vector dentro del callback de audio.
+    if (ch == 0 || !in[0] || !out[0])
+    {
+        *inCount = 0;
+        *outCount = 0;
+        return;
+    }
+    if (out[0] != in[0])
+        memcpy(out[0], in[0], (size_t)frames * ch * sizeof(float));
 
+    float* samples = out[0];
     float c[5][5];
     float boost = 0.0f;
     for (int f = 0; f < 3; f++)
@@ -184,7 +196,7 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
 
         for (ma_uint32 k = 0; k < ch && k < 2; k++)
         {
-            float x = tmp[i * ch + k] * pre;
+            float x = samples[i * ch + k] * pre;
 
             // Saca el bajo, lo satura y lo suma (crea armonicos que si se escuchan).
             s->bl[k][0] += aB * (x - s->bl[k][0]);
@@ -216,10 +228,10 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
         if (peak * s->lim > 0.95f) s->lim = 0.95f / peak;
 
         for (ma_uint32 k = 0; k < ch && k < 2; k++)
-            tmp[i * ch + k] = ToneClip(v[k] * s->lim) * trunkGain;
+            samples[i * ch + k] = ToneClip(v[k] * s->lim) * trunkGain;
     }
 
-    const float* filtered[1] = { tmp.data() };
+    const float* filtered[1] = { samples };
     TapProcess(node, filtered, inCount, out, outCount);
 }
 
@@ -368,13 +380,12 @@ static void DrawPowerButton()
     FillBox(cx - bw, cy - r * 0.95f, cx + bw, cy - r * 0.10f, col);
 }
 
-// Nivel de brillo (0 a 1) para los efectos que no son "carga".
 static float LightLevel(float t)
 {
-    if (g_lightFx == 0)   // respirar: sube y baja lento
+    if (g_lightFx == 0) // Respirar: transicion lenta y suave.
         return 0.15f + 0.85f * (0.5f + 0.5f * sinf(t * 1.6f));
 
-    if (g_lightFx == 1)   // titilar: prende y apaga lento
+    if (g_lightFx == 1) // Titilar: parpadeo moderado, sin estrobos rapidos.
     {
         float v = sinf(t * 2.6f) * 3.0f + 0.5f;
         if (v < 0.0f) v = 0.0f;
@@ -382,14 +393,43 @@ static float LightLevel(float t)
         return 0.12f + 0.88f * v;
     }
 
-    // bajo: brilla con el bajo de la musica
+    if (g_lightFx == 4) // Latido: dos pulsos separados por una pausa.
+    {
+        float p = fmodf(t, 1.15f);
+        float v = 0.0f;
+        if (p < 0.18f) v = sinf((p / 0.18f) * 3.14159265f);
+        else if (p >= 0.27f && p < 0.43f)
+            v = 0.72f * sinf(((p - 0.27f) / 0.16f) * 3.14159265f);
+        return 0.12f + 0.88f * v;
+    }
+
+    if (g_lightFx == 5) // Barrido: onda luminosa continua.
+        return 0.18f + 0.82f * (0.5f + 0.5f * sinf(t * 3.2f));
+
+    if (g_lightFx == 6) // Doble pulso: dos destellos suaves por ciclo.
+    {
+        float p = fmodf(t, 1.0f);
+        float a = 0.5f + 0.5f * cosf(p * 6.2831853f);
+        float b = 0.5f + 0.5f * cosf((p - 0.32f) * 6.2831853f);
+        float v = a > b ? a : b;
+        return 0.16f + 0.84f * v;
+    }
+
+    if (g_lightFx == 7) // Destello suave: brillo organico, sin cambios bruscos.
+    {
+        float a = 0.5f + 0.5f * sinf(t * 5.1f);
+        float b = 0.5f + 0.5f * sinf(t * 2.7f + 1.8f);
+        return 0.20f + 0.80f * (0.65f * a + 0.35f * b);
+    }
+
+    // Bajo: responde al contenido de las tres bandas graves.
     float s = 0.0f;
     for (int i = 0; i < 3; i++) s += g_eq[i].load();
     s = (s / 3.0f) * 1.2f;
+    if (s < 0.0f) s = 0.0f;
     if (s > 1.0f) s = 1.0f;
     return 0.15f + 0.85f * s;
 }
-
 static void DrawLightFrame()
 {
     float sx = (g_panel.r - g_panel.l) / kSkinW;
@@ -400,7 +440,7 @@ static void DrawLightFrame()
 
     float t = (float)(NowMs() % 3600000LL) / 1000.0f;
 
-    if (g_lightFx != 2)
+    if (g_lightFx != 2 && g_lightFx != 5)
     {
         float lv = LightLevel(t);
         uint8_t aCore = (uint8_t)(lv * 235.0f);
@@ -420,7 +460,7 @@ static void DrawLightFrame()
         return;
     }
 
-    // Carga: marco tenue y una luz que lo recorre.
+    // Carga o barrido: marco tenue y una luz que recorre el perimetro.
     CRGBA dim(40, 150, 255, 40);
     FillBox(f.l, f.t, f.r, f.t + th, dim);
     FillBox(f.l, f.b - th, f.r, f.b, dim);
@@ -430,8 +470,9 @@ static void DrawLightFrame()
     float w = f.r - f.l;
     float h = f.b - f.t;
     float P = 2.0f * (w + h);
-    float headS = fmodf(t * 0.40f, 1.0f) * P;
-    float len = P * 0.22f;
+    float speed = (g_lightFx == 5) ? 0.78f : 0.40f;
+    float headS = fmodf(t * speed, 1.0f) * P;
+    float len = P * ((g_lightFx == 5) ? 0.10f : 0.22f);
     float st = th * 2.0f;
 
     for (float d = 0.0f; d < len; d += st)
@@ -556,7 +597,7 @@ static void EqFindDoorFn()
 // La musica sigue a cada carro y se ajusta segun la cajuela.
 static void EqFollowCars()
 {
-    static int logCnt = 0;
+    static float lastDoorLog = -1.0f;
 
     if (!g_doorTried) EqFindDoorFn();
 
@@ -592,9 +633,11 @@ static void EqFollowCars()
 
         t->tap.trunkOpen.store(open);
 
-        if (t == (g_active ? g_active : g_lastActive) && ++logCnt >= 120)
+        // Solo registrar cambios reales de apertura; evita escribir al disco cada 2 s.
+        if (t == (g_active ? g_active : g_lastActive) &&
+            (lastDoorLog < 0.0f || fabsf(raw - lastDoorLog) >= 0.10f))
         {
-            logCnt = 0;
+            lastDoorLog = raw;
             char b[100];
             snprintf(b, sizeof(b), "CAJUELA: apertura=%.2f", raw);
             Log(b);

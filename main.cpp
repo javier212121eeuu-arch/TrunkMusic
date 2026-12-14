@@ -15,6 +15,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <algorithm>
 #include <list>
 #include <mutex>
 #include <thread>
@@ -72,10 +73,11 @@ static std::vector<std::string> ListSongs(const std::string& dir)
     while (dirent* en = readdir(d))
     {
         const char* n = en->d_name;
-        if (HasExt(n, ".mp3") || HasExt(n, ".wav") || HasExt(n, ".flac"))
+        if (HasExt(n, ".mp3") || HasExt(n, ".wav") || HasExt(n, ".flac") || HasExt(n, ".ogg"))
             out.push_back(dir + "/" + n);
     }
     closedir(d);
+    std::sort(out.begin(), out.end());
     return out;
 }
 
@@ -101,7 +103,14 @@ static void TapProcess(ma_node* pNode, const float** ppIn, ma_uint32* pInCount,
     TapNode* tn = (TapNode*)pNode;
     ma_uint32 frames = *pInCount < *pOutCount ? *pInCount : *pOutCount;
     ma_uint32 ch = g_engCh;
-    memcpy(ppOut[0], ppIn[0], frames * ch * sizeof(float));
+    if (ch == 0 || !ppIn[0] || !ppOut[0])
+    {
+        *pInCount = 0;
+        *pOutCount = 0;
+        return;
+    }
+    if (ppOut[0] != ppIn[0])
+        memcpy(ppOut[0], ppIn[0], frames * ch * sizeof(float));
     *pInCount = frames;
     *pOutCount = frames;
 
@@ -307,31 +316,55 @@ static void PlayerThread()
     std::this_thread::sleep_for(std::chrono::seconds(5));
 
     ma_engine engine;
-    if (ma_engine_init(NULL, &engine) != MA_SUCCESS)
+    ma_result engineResult = MA_ERROR;
+    while (engineResult != MA_SUCCESS)
     {
-        Log("ERROR: no se pudo iniciar el audio.");
-        return;
+        engineResult = ma_engine_init(NULL, &engine);
+        if (engineResult != MA_SUCCESS)
+        {
+            Log("ERROR: no se pudo iniciar el audio; nuevo intento en 3 segundos.");
+            std::this_thread::sleep_for(std::chrono::seconds(3));
+        }
     }
     Log("Audio iniciado.");
 
     g_engCh = ma_engine_get_channels(&engine);
     g_engSr = (float)ma_engine_get_sample_rate(&engine);
+    if (g_engCh == 0) g_engCh = 2;
+    if (!std::isfinite(g_engSr) || g_engSr < 8000.0f)
+    {
+        g_engSr = 44100.0f;
+        Log("Audio: frecuencia no valida; se usa 44100 Hz para el analizador.");
+    }
 
-    std::vector<std::string> songs =
-        ListSongs(std::string(kBaseDir) + "/Music");
+    const std::string musicDir = std::string(kBaseDir) + "/Music";
+    std::vector<std::string> songs = ListSongs(musicDir);
     Log("Canciones encontradas: " + std::to_string(songs.size()));
 
-    if (songs.empty())
-    {
-        Log("No hay canciones en la carpeta Music.");
-        ma_engine_uninit(&engine);
-        return;
-    }
+    // No abandona el hilo si la carpeta aún está vacía: el usuario puede
+    // copiar música después de iniciar el juego y el reproductor la detectará.
+    auto nextSongScan = std::chrono::steady_clock::now();
 
     std::mt19937 rng(std::random_device{}());
 
     while (true)
     {
+        if (songs.empty())
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= nextSongScan)
+            {
+                songs = ListSongs(musicDir);
+                Log("Reescaneo de Music: " + std::to_string(songs.size()) + " canciones.");
+                nextSongScan = now + std::chrono::seconds(5);
+            }
+            if (songs.empty())
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+                continue;
+            }
+        }
+
         {
             std::lock_guard<std::mutex> lk(g_mtx);
             int cmd = g_cmd.exchange(0);

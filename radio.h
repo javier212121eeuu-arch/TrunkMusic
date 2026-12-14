@@ -442,7 +442,7 @@ static void TryLoadSkin()
 
     if (!LoadPngRGBA(path, px, w, h))
     {
-        Log("SKIN: no se pudo leer TrunkMusicSkin.png (revisa nombre y carpeta).");
+        Log("SKIN: imagen legacy opcional ausente; se usa el diseno integrado o los estilos PNG.");
         return;
     }
 

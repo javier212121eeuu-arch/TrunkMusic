@@ -91,8 +91,25 @@ static void GarPoner()
 {
     if (g_piezaN == 0) return;
 
-    // Usa un hueco libre (de una pieza quitada y ya borrada) o uno nuevo.
-    if (g_spkCount >= kSpkMax) { Log("GARAJE: ya hay 8 piezas, reinicia tras quitar."); return; }
+    // Reutiliza primero cualquier espacio retirado; solo amplia el contador si hace falta.
+    int slot = -1;
+    for (int i = 0; i < g_spkCount; i++)
+    {
+        if (!g_spk[i].seen)
+        {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0)
+    {
+        if (g_spkCount >= kSpkMax)
+        {
+            Log("GARAJE: limite de 8 piezas activas/registradas alcanzado.");
+            return;
+        }
+        slot = g_spkCount++;
+    }
 
     char nombre[32];
     for (int k = 1; ; k++)
@@ -104,15 +121,14 @@ static void GarPoner()
         if (!usado) break;
     }
 
-    SpkSlot& s = g_spk[g_spkCount];
+    SpkSlot& s = g_spk[slot];
     s = SpkSlot();
     strcpy(s.p.name, nombre);
     s.p.marco = g_piezas[g_piezaSel].id;
     s.p.cono = 0;
     s.p.carro = g_spkCarModel > 0 ? g_spkCarModel : 0;
     s.seen = true;
-    g_garSel = g_spkCount;
-    g_spkCount++;
+    g_garSel = slot;
     GarGuardar();
 }
 
