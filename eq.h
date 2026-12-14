@@ -14,12 +14,12 @@
 static std::atomic<float> g_tone[3];          // dB: bajo, medio, agudo
 static const float kToneMax = 15.0f;          // de -15 a +15
 static const float kExtraGain = 4.2f;         // pequeno aumento de nivel percibido
-static const float kBassBoost = 1.5f;         // refuerzo moderado para no tapar medios
-static const float kSubBoost = 0.8f;          // sub-bajo controlado
-static const float kTrebleBoost = 1.5f;       // brillo moderado
-static const float kVoiceBoost = 1.8f;        // presencia vocal sin dureza
-static const float kHarmDrive = 1.5f;         // armonicos suaves del bajo
-static const float kHarmMix = 0.08f;          // mezcla contenida para evitar sonido embarrado
+static const float kBassBoost = 2.3f;         // cuerpo y pegada en graves
+static const float kSubBoost = 1.6f;          // extension de subgrave moderada
+static const float kTrebleBoost = 1.4f;       // detalle sin aspereza
+static const float kVoiceBoost = 2.0f;        // presencia para que la voz no quede tapada
+static const float kHarmDrive = 1.8f;         // armonicos controlados del bajo
+static const float kHarmMix = 0.10f;          // refuerzo audible sin embarrar
 static bool g_eqOpen = false;
 static int  g_eqDrag = -1;                    // barra que se esta moviendo
 static int  g_eqFinger = -1;
@@ -65,6 +65,8 @@ struct ToneSlot
     float sub;         // ganancia suavizada del sub-bajo
     float z[5][2][2];  // bajo, medio, agudo, voces, sub-bajo
     float bl[2][2];    // filtro que saca el bajo para crear armonicos
+    float bassCompLp[2]; // separacion de graves para compresion dinamica
+    float bassEnv[2];    // envolvente del grave para controlar golpes
     float lp[2];       // filtro de cajuela cerrada
     float openS;       // apertura suavizada (0 cerrada, 1 abierta)
     float lim;         // ganancia del limitador
@@ -201,6 +203,26 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
                 s->z[f][k][1] = c[f][2] * x - c[f][4] * y;
                 x = y;
             }
+
+            // Compresion dinamica SOLO en graves: conserva el golpe medio,
+            // pero evita que los picos de subgrave tapen voces e instrumentos.
+            const float bassA = 1.0f - expf(-6.2831853f * 115.0f / g_engSr);
+            s->bassCompLp[k] += bassA * (x - s->bassCompLp[k]);
+            float bass = s->bassCompLp[k];
+            float absBass = fabsf(bass);
+            const float attack = 1.0f - expf(-1.0f / (0.008f * g_engSr));
+            const float releaseBass = 1.0f - expf(-1.0f / (0.150f * g_engSr));
+            float envCoef = (absBass > s->bassEnv[k]) ? attack : releaseBass;
+            s->bassEnv[k] += envCoef * (absBass - s->bassEnv[k]);
+            float bassGain = 1.0f;
+            const float threshold = 0.22f;
+            if (s->bassEnv[k] > threshold)
+            {
+                float over = s->bassEnv[k] / threshold;
+                bassGain = powf(over, -(1.0f - 1.0f / 2.2f));
+                if (bassGain < 0.58f) bassGain = 0.58f;
+            }
+            x += bass * (bassGain - 1.0f);
 
             if (useLp)
             {
@@ -807,7 +829,7 @@ static void EqOnTouch(int action, int finger, int x, int y)
 
         if (g_eqOpen && EqInside(g_eqBox, fx, fy))
         {
-            // Presets rapidos y controles de volumen/graves/agudos.
+            // Presets rapidos: equilibrado, bajo con pegada y claridad.
             static const float preset[3][3] = { {0, 0, 0}, {5, -2, 2}, {1, 1, 5} };
 
             for (int i = 0; i < 3; i++)
@@ -815,7 +837,6 @@ static void EqOnTouch(int action, int finger, int x, int y)
                 if (EqInside(g_eqPreset[i], fx, fy))
                 {
                     for (int k = 0; k < 3; k++) g_tone[k] = preset[i][k];
-                    g_userVol = 1.0f;
                     EqSave();
                     return;
                 }
