@@ -431,7 +431,7 @@ static void DrawLightFrame()
 
     float t = (float)(NowMs() % 3600000LL) / 1000.0f;
 
-    if (g_lightFx != 2)
+    if (g_lightFx != 2 && g_lightFx != 5)
     {
         float lv = LightLevel(t);
         uint8_t aCore = (uint8_t)(lv * 235.0f);
@@ -451,7 +451,7 @@ static void DrawLightFrame()
         return;
     }
 
-    // Carga: marco tenue y una luz que lo recorre.
+    // Carga o barrido: marco tenue y una luz que recorre el perimetro.
     CRGBA dim(40, 150, 255, 40);
     FillBox(f.l, f.t, f.r, f.t + th, dim);
     FillBox(f.l, f.b - th, f.r, f.b, dim);
@@ -461,8 +461,9 @@ static void DrawLightFrame()
     float w = f.r - f.l;
     float h = f.b - f.t;
     float P = 2.0f * (w + h);
-    float headS = fmodf(t * 0.40f, 1.0f) * P;
-    float len = P * 0.22f;
+    float speed = (g_lightFx == 5) ? 0.78f : 0.40f;
+    float headS = fmodf(t * speed, 1.0f) * P;
+    float len = P * ((g_lightFx == 5) ? 0.10f : 0.22f);
     float st = th * 2.0f;
 
     for (float d = 0.0f; d < len; d += st)
