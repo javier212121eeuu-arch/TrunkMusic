@@ -692,6 +692,9 @@ static void OnUserResume()
 // Estilos de radio con luces de colores.
 #include "skins.h"
 
+// Rumba callejera (eventos).
+#include "eventos.h"
+
 ON_MOD_LOAD()
 {
     logger->SetTag("TrunkMusicVC");
@@ -701,6 +704,7 @@ ON_MOD_LOAD()
     HOOK(CTimer__Update, CTimer::Update);
     EqInstall(); // registra el dibujo y los toques
     SkinsInstall(); // estilos de colores (va DESPUES de EqInstall)
+    EventosInstall();
     Events::userPauseEvent += OnUserPause;
     Events::userResumeEvent += OnUserResume;
 
