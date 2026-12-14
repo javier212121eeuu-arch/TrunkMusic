@@ -44,8 +44,8 @@ static std::atomic<bool> g_showRadio{false};
 // true: la radio solo se ve cuando estás dentro del carro.
 static const bool kHideRadioOnFoot = false;
 
-static const float kUserVolMax = 1.5f;
-static const float kUserVolStep = 0.1f;
+static const float kUserVolMax = 2.0f;
+static const float kUserVolStep = 0.15f;
 
 static void Log(const std::string& msg)
 {
@@ -229,7 +229,7 @@ static Track* g_active = nullptr;
 static Track* g_lastActive = nullptr;
 static int g_frame = 0;
 
-static const float kBaseVol = 1.0f;
+static const float kBaseVol = 1.5f;
 static const float kNearDist = 4.0f;
 static const float kFarDist = 45.0f;
 static const float kTrunkBack = 2.5f;
