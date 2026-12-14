@@ -122,7 +122,6 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
 {
     static ToneSlot slots[32];
     static int nextSlot = 0;
-    static std::vector<float> tmp;
 
     ma_uint32 frames = *inCount < *outCount ? *inCount : *outCount;
     ma_uint32 ch = g_engCh;
@@ -141,8 +140,18 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
         s->lim = 1.0f;
     }
 
-    tmp.assign(in[0], in[0] + (size_t)frames * ch);
+    // Procesa directamente el buffer de salida. Evita asignaciones y
+    // posibles realocaciones de std::vector dentro del callback de audio.
+    if (ch == 0 || !in[0] || !out[0])
+    {
+        *inCount = 0;
+        *outCount = 0;
+        return;
+    }
+    if (out[0] != in[0])
+        memcpy(out[0], in[0], (size_t)frames * ch * sizeof(float));
 
+    float* samples = out[0];
     float c[5][5];
     float boost = 0.0f;
     for (int f = 0; f < 3; f++)
@@ -187,7 +196,7 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
 
         for (ma_uint32 k = 0; k < ch && k < 2; k++)
         {
-            float x = tmp[i * ch + k] * pre;
+            float x = samples[i * ch + k] * pre;
 
             // Saca el bajo, lo satura y lo suma (crea armonicos que si se escuchan).
             s->bl[k][0] += aB * (x - s->bl[k][0]);
@@ -219,10 +228,10 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
         if (peak * s->lim > 0.95f) s->lim = 0.95f / peak;
 
         for (ma_uint32 k = 0; k < ch && k < 2; k++)
-            tmp[i * ch + k] = ToneClip(v[k] * s->lim) * trunkGain;
+            samples[i * ch + k] = ToneClip(v[k] * s->lim) * trunkGain;
     }
 
-    const float* filtered[1] = { tmp.data() };
+    const float* filtered[1] = { samples };
     TapProcess(node, filtered, inCount, out, outCount);
 }
 
