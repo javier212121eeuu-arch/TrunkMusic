@@ -2,8 +2,7 @@
 // sonido fuerte y claro, efecto cajuela (cerrada = suave, abierta = fuerte).
 // Se incluye en main.cpp DESPUES de radio.h y speaker.h. No cambia radio.h.
 //
-// Cambios v2: bajo exagerado (sub-bajo de 60 Hz que sube mas cuando subes la barra BAJO)
-// y preset BAJO+ mas fuerte.
+// Cambios v3: graves controlados para que no ahoguen la musica.
 #pragma once
 
 #include <cmath>
@@ -14,13 +13,13 @@
 // ---------------- DATOS ----------------
 static std::atomic<float> g_tone[3];          // dB: bajo, medio, agudo
 static const float kToneMax = 15.0f;          // de -15 a +15
-static const float kExtraGain = 5.5f;         // VOLUMEN: sube este numero para mas fuerte
-static const float kBassBoost = 10.0f;        // dB extra de bajo, siempre
-static const float kSubBoost = 9.0f;          // dB extra de sub-bajo (60 Hz), siempre
+static const float kExtraGain = 3.8f;         // VOLUMEN: sube este numero para mas fuerte
+static const float kBassBoost = 3.0f;         // dB extra de bajo, siempre
+static const float kSubBoost = 2.0f;          // dB extra de sub-bajo (60 Hz), siempre
 static const float kTrebleBoost = 3.0f;       // dB extra de agudo (brillo)
 static const float kVoiceBoost = 3.0f;        // dB extra en 3 kHz (voces claras)
-static const float kHarmDrive = 4.0f;         // fuerza de los armonicos del bajo
-static const float kHarmMix = 0.35f;          // cuanto armonico se suma (0 = nada)
+static const float kHarmDrive = 2.0f;         // fuerza de los armonicos del bajo
+static const float kHarmMix = 0.12f;          // cuanto armonico se suma (0 = nada)
 static bool g_eqOpen = false;
 static int  g_eqDrag = -1;                    // barra que se esta moviendo
 static int  g_eqFinger = -1;
@@ -154,7 +153,7 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
     ToneCoefs(3, kVoiceBoost, c[3]);
 
     // Sub-bajo: siempre un poco, y mas si subes la barra BAJO.
-    float subTgt = kSubBoost + fmaxf(0.0f, g_tone[0].load()) * 0.8f;
+    float subTgt = kSubBoost + fmaxf(0.0f, g_tone[0].load()) * 0.4f;
     s->sub += 0.3f * (subTgt - s->sub);
     ToneCoefs(4, s->sub, c[4]);
     if (s->sub > boost) boost = s->sub;
@@ -176,7 +175,7 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
     float cutoff = kClosedCutoff + (20000.0f - kClosedCutoff) * op * op;
     bool useLp = op < 0.97f;
     float lpA = 1.0f - expf(-6.2831853f * cutoff / g_engSr);
-    float release = 1.0f - expf(-1.0f / (0.15f * g_engSr));
+    float release = 1.0f - expf(-1.0f / (0.25f * g_engSr));
 
     for (ma_uint32 i = 0; i < frames; i++)
     {
@@ -771,8 +770,8 @@ static void EqOnTouch(int action, int finger, int x, int y)
 
         if (g_eqOpen && EqInside(g_eqBox, fx, fy))
         {
-            // NORMAL, BAJO+ (retumbe fuerte), MEDIO
-            static const float preset[3][3] = { {0, 0, 0}, {15, -1, 3}, {-2, 6, 0} };
+            // NORMAL, BAJO+ (mas golpe sin ahogar), MEDIO
+            static const float preset[3][3] = { {0, 0, 0}, {7, -1, 2}, {-2, 6, 0} };
 
             for (int i = 0; i < 3; i++)
             {
