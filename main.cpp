@@ -231,7 +231,7 @@ static int g_frame = 0;
 
 static const float kBaseVol = 1.5f;
 static const float kNearDist = 4.0f;
-static const float kFarDist = 45.0f;
+static const float kFarDist = 120.0f;
 static const float kTrunkBack = 2.5f;
 static const float kPanFull = 8.0f;
 static const float kPanMax = 0.9f;
@@ -642,8 +642,11 @@ DECL_HOOKv(CTimer__Update)
             f = 0.0f;
         else
         {
-            f = 1.0f - (d - kNearDist) / (kFarDist - kNearDist);
-            f = f * f;
+            // Atenuacion cuadratica continua: se oye cada vez mas suave,
+            // sin corte brusco, hasta desaparecer a 120 metros.
+            float t = (d - kNearDist) / (kFarDist - kNearDist);
+            float fade = 1.0f - t;
+            f = fade * fade;
         }
         t->vol = kBaseVol * f;
 
