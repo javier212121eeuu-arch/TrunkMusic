@@ -259,7 +259,7 @@ static int RElegirAnim(bool mujer, int tipo)
     if (d < pBailar)
     {
         if (mujer) return RAzar(2) ? A_BAILE0 : A_BAILE_F;
-        return A_BAILE_M + RAzar(5);
+        return A_BAILE_M + RAzar(4);
     }
     if (d < pExtra) return mujer ? A_COMER : (RAzar(4) ? A_FUMAR : A_COMER);
     return A_MIRAR + RAzar(3); // mirar, gritar o saludar
