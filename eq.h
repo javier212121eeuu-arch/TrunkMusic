@@ -46,8 +46,11 @@ static const float kPwrR = 15.0f;             // radio del boton
 
 static const long long kLongPressMs = 600;    // mantener para cambiar el efecto
 
-static const int   kLightCount = 4;
-static const char* kLightName[kLightCount] = { "RESPIRAR", "TITILAR", "CARGA", "BAJO" };
+static const int   kLightCount = 8;
+static const char* kLightName[kLightCount] = {
+    "RESPIRAR", "TITILAR", "CARGA", "BAJO",
+    "LATIDO", "BARRIDO", "DOBLE PULSO", "DESTELLO SUAVE"
+};
 
 static bool      g_radioOn = true;
 static int       g_lightFx = 0;
@@ -368,13 +371,12 @@ static void DrawPowerButton()
     FillBox(cx - bw, cy - r * 0.95f, cx + bw, cy - r * 0.10f, col);
 }
 
-// Nivel de brillo (0 a 1) para los efectos que no son "carga".
-static float LightLevel(float t)
+//static float LightLevel(float t)
 {
-    if (g_lightFx == 0)   // respirar: sube y baja lento
+    if (g_lightFx == 0) // Respirar: transicion lenta y suave.
         return 0.15f + 0.85f * (0.5f + 0.5f * sinf(t * 1.6f));
 
-    if (g_lightFx == 1)   // titilar: prende y apaga lento
+    if (g_lightFx == 1) // Titilar: parpadeo moderado, sin estrobos rapidos.
     {
         float v = sinf(t * 2.6f) * 3.0f + 0.5f;
         if (v < 0.0f) v = 0.0f;
@@ -382,10 +384,43 @@ static float LightLevel(float t)
         return 0.12f + 0.88f * v;
     }
 
-    // bajo: brilla con el bajo de la musica
+    if (g_lightFx == 4) // Latido: dos pulsos separados por una pausa.
+    {
+        float p = fmodf(t, 1.15f);
+        float v = 0.0f;
+        if (p < 0.18f) v = sinf((p / 0.18f) * 3.14159265f);
+        else if (p >= 0.27f && p < 0.43f)
+            v = 0.72f * sinf(((p - 0.27f) / 0.16f) * 3.14159265f);
+        return 0.12f + 0.88f * v;
+    }
+
+    if (g_lightFx == 5) // Barrido: onda luminosa continua.
+        return 0.18f + 0.82f * (0.5f + 0.5f * sinf(t * 3.2f));
+
+    if (g_lightFx == 6) // Doble pulso: dos destellos suaves por ciclo.
+    {
+        float p = fmodf(t, 1.0f);
+        float a = 0.5f + 0.5f * cosf(p * 6.2831853f);
+        float b = 0.5f + 0.5f * cosf((p - 0.32f) * 6.2831853f);
+        float v = a > b ? a : b;
+        return 0.16f + 0.84f * v;
+    }
+
+    if (g_lightFx == 7) // Destello suave: brillo organico, sin cambios bruscos.
+    {
+        float a = 0.5f + 0.5f * sinf(t * 5.1f);
+        float b = 0.5f + 0.5f * sinf(t * 2.7f + 1.8f);
+        return 0.20f + 0.80f * (0.65f * a + 0.35f * b);
+    }
+
+    // Bajo: responde al contenido de las tres bandas graves.
     float s = 0.0f;
     for (int i = 0; i < 3; i++) s += g_eq[i].load();
     s = (s / 3.0f) * 1.2f;
+    if (s < 0.0f) s = 0.0f;
+    if (s > 1.0f) s = 1.0f;
+    return 0.15f + 0.85f * s;
+};
     if (s > 1.0f) s = 1.0f;
     return 0.15f + 0.85f * s;
 }
