@@ -13,7 +13,8 @@ struct RCar { CVehicle* v; void* vt; int ref; };
 struct RPed
 {
     void* p; void* vt; int ref; int anim;
-    bool mujer, borracho;
+    bool mujer, borracho, pendiente;
+    int fallos;
     int copas, limite;
     long long animMs, estadoMs;
     float hx, hy, rumbo;   // lugar de origen y hacia donde mira
@@ -130,17 +131,21 @@ static const RAnimDef kRAnims[A_TOTAL] = {
     { "PED", "WALK_drunk" },           // 10 caminar borracho
 };
 
-static void RDiag(int a, const char* txt)
+static void RDiag(int a, const char* txt, bool ok = false)
 {
-    static bool dicho[A_TOTAL] = {};
-    if (a < 0 || a >= A_TOTAL || dicho[a]) return;
-    dicho[a] = true;
+    static bool fallo[A_TOTAL] = {}, bien[A_TOTAL] = {};
+    if (a < 0 || a >= A_TOTAL) return;
+    bool& dicho = ok ? bien[a] : fallo[a];
+    if (dicho) return;
+    dicho = true;
     Log(std::string("RUMBA: anim ") + kRAnims[a].bloque + "/" + kRAnims[a].nombre + " -> " + txt);
 }
 
+// Los bloques de animaciones cargan "despues": si aun no estan, se reintenta pronto.
 static void RAnimar(RPed& r)
 {
     r.animMs = NowMs();
+    r.pendiente = false;
     if (r.anim < 0 || r.anim >= A_TOTAL) return;
     if (!rBlockIdx || !rBlock || !rAnim || !rBlend) { RDiag(r.anim, "faltan funciones"); return; }
     const RAnimDef& d = kRAnims[r.anim];
@@ -148,16 +153,23 @@ static void RAnimar(RPed& r)
     if (idx < 0) { RDiag(r.anim, "el bloque no existe"); return; }
 
     static int intentos[A_TOTAL] = {};
-    if (intentos[r.anim] < 3) { intentos[r.anim]++; RModelo(25575 + idx); } // archivo IFP
+    if (intentos[r.anim] < 4) { intentos[r.anim]++; RModelo(25575 + idx); } // archivo IFP
 
     void* block = rBlock(d.bloque);
     void* clump = SpkRwObj(r.p);
-    if (!block) { RDiag(r.anim, "GetAnimationBlock devolvio 0"); return; }
-    if (!clump) { RDiag(r.anim, "el ped no tiene modelo 3D"); return; }
-    void* anim = rAnim(d.nombre, block);
-    if (!anim) { RDiag(r.anim, "la animacion no existe en el bloque"); return; }
+    void* anim = (block && clump) ? rAnim(d.nombre, block) : nullptr;
+    if (!anim)
+    {
+        RDiag(r.anim, !block ? "GetAnimationBlock devolvio 0"
+                             : (!clump ? "el ped no tiene modelo 3D"
+                                       : "aun no carga (se reintenta)"));
+        if (++r.fallos < 25) r.pendiente = true; // reintento en 0.7 s
+        else { r.anim = -1; Log("RUMBA: animacion descartada tras 25 intentos"); }
+        return;
+    }
     void* res = rBlend(clump, anim, 2, 4.0f); // 2 = en bucle
-    RDiag(r.anim, res ? "OK" : "BlendAnimation devolvio 0");
+    r.fallos = 0;
+    RDiag(r.anim, res ? "OK" : "BlendAnimation devolvio 0", true);
 }
 
 // Elige que hace cada quien. Las mujeres NUNCA fuman.
@@ -418,6 +430,12 @@ static void RumbaGente(long long now, float dt)
     for (auto& r : g_rPeds)
     {
         if (!RPedVivo(r)) continue;
+
+        if (r.pendiente)
+        {
+            if (now - r.animMs > 700) RAnimar(r);
+            continue;
+        }
 
         if (g_rPolicia)
         {
