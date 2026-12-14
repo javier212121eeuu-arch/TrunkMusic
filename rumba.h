@@ -16,6 +16,9 @@ struct RPed
     void* p; void* vt; int ref; int anim;
     bool mujer, borracho, pendiente;
     int fallos, rol;       // rol = lo que quiere hacer (beber, bailar...)
+    bool camina;           // esta dando una vuelta
+    float tx, ty;          // hacia donde camina
+    long long proxMs;      // cuando decide caminar otra vez
     int copas, limite;
     long long animMs, estadoMs;
     float hx, hy, rumbo;   // lugar de origen y hacia donde mira
@@ -121,7 +124,7 @@ static float RSuelo(float x, float y, float z)
 struct RAnimDef { const char* bloque; const char* nombre; };
 enum { A_BAILE0 = 0, A_BAILE_F, A_BAILE_M, A_BEBER_H, A_BEBER_M, A_FUMAR,
        A_MIRAR, A_GRITAR, A_SALUDAR, A_COMER, A_BORRACHO,
-       A_CHARLAR, A_MANOS, A_QUIETO, A_TOTAL };   // los ultimos 3: de repuesto (bloque PED)
+       A_CHARLAR, A_MANOS, A_QUIETO, A_CAMINAR_H, A_CAMINAR_M, A_TOTAL };   // los ultimos 3: de repuesto (bloque PED)
 static const RAnimDef kRAnims[A_TOTAL] = {
     { "DANCING", "dance_loop" },       // 0 bailar
     { "DANCING", "DAN_Loop_A" },       // 1 bailar (ella)
@@ -137,6 +140,8 @@ static const RAnimDef kRAnims[A_TOTAL] = {
     { "PED", "IDLE_chat" },            // 11 platicar (repuesto)
     { "PED", "handsup" },              // 12 manos arriba + vaiven (repuesto de bailar)
     { "PED", "idle_stance" },          // 13 parado (repuesto final)
+    { "PED", "WALK_civi" },            // 14 caminar (hombre)
+    { "PED", "woman_walknorm" },       // 15 caminar (mujer)
 };
 
 // Si el bloque de animaciones no carga, usa algo parecido del bloque PED (siempre cargado).
@@ -147,7 +152,7 @@ static int RRepuesto(int a)
         case A_BAILE0: case A_BAILE_F: case A_BAILE_M: return A_MANOS;
         case A_BEBER_H: case A_BEBER_M: case A_FUMAR: case A_COMER: return A_CHARLAR;
         case A_MIRAR: case A_GRITAR: case A_SALUDAR: return A_QUIETO;
-        case A_CHARLAR: case A_MANOS: return A_QUIETO;
+        case A_CHARLAR: case A_MANOS: case A_CAMINAR_H: case A_CAMINAR_M: return A_QUIETO;
         default: return -1;
     }
 }
@@ -288,6 +293,7 @@ static void RumbaPed(int modelo, int tipo, float x, float y, float z, float mira
     r.p = p; r.vt = *(void**)p; r.ref = rPedRef ? rPedRef(p) : 0; r.anim = anim; r.rol = anim;
     r.mujer = mujer; r.borracho = false; r.copas = 0; r.limite = 3 + RAzar(4);
     r.hx = x; r.hy = y; r.rumbo = mira; r.estadoMs = NowMs();
+    r.proxMs = NowMs() + 4000 + RAzar(8000);
     RPonerPed(r, x, y, z, mira);
     rAdd(p);
 
@@ -471,6 +477,7 @@ static void RumbaPolicia()
     for (auto& r : g_rPeds)
     {
         r.borracho = false;
+        r.camina = false;
         r.anim = A_MIRAR + RAzar(2);
         r.rol = r.anim;
         r.fallos = 0;
@@ -480,6 +487,30 @@ static void RumbaPolicia()
 }
 
 // ---------------- CICLO ----------------
+// Que no camine encima de los carros.
+static bool RLibre(float x, float y)
+{
+    for (auto& c : g_rCars)
+    {
+        if (!RCarVivo(c)) continue;
+        float* p = (float*)((char*)c.v + 8);
+        float dx = x - p[0], dy = y - p[1];
+        if (dx * dx + dy * dy < 3.3f * 3.3f) return false;
+    }
+    return true;
+}
+
+static void RGirar(RPed& r, float objetivo, float dt)
+{
+    float dif = objetivo - r.rumbo;
+    while (dif > 3.14159f) dif -= 6.28318f;
+    while (dif < -3.14159f) dif += 6.28318f;
+    float maxGiro = 2.5f * dt;
+    if (dif > maxGiro) dif = maxGiro;
+    if (dif < -maxGiro) dif = -maxGiro;
+    r.rumbo += dif;
+}
+
 // Cada ped: re-aplica su animacion y, si bebe mucho, se emborracha y camina chueco.
 static void RumbaGente(long long now, float dt)
 {
@@ -499,7 +530,7 @@ static void RumbaGente(long long now, float dt)
             continue;
         }
 
-        bool bebe = (r.rol == A_BEBER_H || r.rol == A_BEBER_M) && !r.borracho;
+        bool bebe = (r.rol == A_BEBER_H || r.rol == A_BEBER_M) && !r.borracho && !r.camina;
         if (bebe && now - r.animMs > 3000)
         {
             r.copas++;
@@ -527,14 +558,42 @@ static void RumbaGente(long long now, float dt)
             float* s = (float*)((char*)r.p + 8);
             float x = s[0], y = s[1];
             float hx = r.hx - x, hy = r.hy - y;
-            if (hx * hx + hy * hy > 4.5f * 4.5f)
-                r.rumbo = atan2f(-hx, hy);           // regresa a su lugar
-            else
-                r.rumbo += (RAzar(100) - 50) * 0.02f; // zigzaguea
-            x += -sinf(r.rumbo) * 0.5f * dt;
-            y += cosf(r.rumbo) * 0.5f * dt;
+            // Giro suave: zigzaguea despacio, y si se aleja mucho, da la vuelta poco a poco.
+            float objetivo = r.rumbo + sinf(now * 0.0012f + (float)(r.ref % 11)) * 0.8f;
+            if (hx * hx + hy * hy > 4.5f * 4.5f) objetivo = atan2f(-hx, hy);
+            float dif = objetivo - r.rumbo;
+            while (dif > 3.14159f) dif -= 6.28318f;
+            while (dif < -3.14159f) dif += 6.28318f;
+            float maxGiro = 1.2f * dt; // maximo ~70 grados por segundo
+            if (dif > maxGiro) dif = maxGiro;
+            if (dif < -maxGiro) dif = -maxGiro;
+            r.rumbo += dif;
+            x += -sinf(r.rumbo) * 0.7f * dt;
+            y += cosf(r.rumbo) * 0.7f * dt;
             RPonerPed(r, x, y, RSuelo(x, y, s[2]), r.rumbo);
             if (now - r.animMs > 6000) RAnimar(r);
+        }
+        else if (r.camina)
+        {
+            bool caminando = (r.anim == A_CAMINAR_H || r.anim == A_CAMINAR_M);
+            float* s = (float*)((char*)r.p + 8);
+            float dx = r.tx - s[0], dy = r.ty - s[1];
+            float nx = s[0] - sinf(r.rumbo) * 1.1f * dt;
+            float ny = s[1] + cosf(r.rumbo) * 1.1f * dt;
+            if (!caminando || dx * dx + dy * dy < 0.6f * 0.6f || now - r.estadoMs > 15000 || !RLibre(nx, ny))
+            {
+                r.camina = false; // llego o se atoro: vuelve a lo suyo
+                r.anim = r.rol;
+                r.fallos = 0;
+                r.proxMs = now + 6000 + RAzar(9000);
+                RAnimar(r);
+            }
+            else
+            {
+                RGirar(r, atan2f(-dx, dy), dt);
+                RPonerPed(r, nx, ny, RSuelo(nx, ny, s[2]), r.rumbo);
+                if (now - r.animMs > 4000) RAnimar(r);
+            }
         }
         else
         {
@@ -544,6 +603,23 @@ static void RumbaGente(long long now, float dt)
                 float* s = (float*)((char*)r.p + 8);
                 float giro = r.rumbo + 0.7f * sinf(now * 0.0045f + (float)(r.ref % 7));
                 RPonerPed(r, s[0], s[1], s[2], giro);
+            }
+            else if (r.anim >= 0 && now > r.proxMs && r.rol != A_BAILE0 && r.rol != A_BAILE_F && r.rol != A_BAILE_M)
+            {
+                r.proxMs = now + 3000 + RAzar(5000);
+                for (int k = 0; k < 6; k++) // busca un punto libre cerca de donde estaba
+                {
+                    float ang = RAzar(628) * 0.01f, rad = 2.0f + RAzar(500) * 0.01f;
+                    float px = r.hx + cosf(ang) * rad, py = r.hy + sinf(ang) * rad;
+                    if (!RLibre(px, py)) continue;
+                    r.tx = px; r.ty = py;
+                    r.camina = true;
+                    r.estadoMs = now;
+                    r.fallos = 0;
+                    r.anim = r.mujer ? A_CAMINAR_M : A_CAMINAR_H;
+                    RAnimar(r);
+                    break;
+                }
             }
         }
     }
