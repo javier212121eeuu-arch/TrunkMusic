@@ -23,7 +23,8 @@ static const float kHarmMix = 0.12f;          // cuanto armonico se suma (0 = na
 static bool g_eqOpen = false;
 static int  g_eqDrag = -1;                    // barra que se esta moviendo
 static int  g_eqFinger = -1;
-static Box  g_eqBox, g_eqToggle, g_eqPreset[3], g_eqTrack[3];
+static Box  g_eqBox, g_eqToggle, g_eqPreset[3], g_eqTrack[3], g_reverbBox;
+static std::atomic<bool> g_reverbOn{false};
 
 // Un estilo puede mover los botones: pone g_btn y devuelve true.
 static bool (*g_btnHook)() = nullptr;
@@ -67,6 +68,8 @@ struct ToneSlot
     float lp[2];       // filtro de cajuela cerrada
     float openS;       // apertura suavizada (0 cerrada, 1 abierta)
     float lim;         // ganancia del limitador
+    float reverb[2][8192];
+    int reverbPos;
 };
 
 static float ToneClip(float x)
@@ -207,6 +210,17 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
             else
                 s->lp[k] = x;
 
+            // Reverberacion ligera por retardo; no altera el audio si esta apagada.
+            int delay = (int)(g_engSr * 0.13f);
+            if (delay < 1) delay = 1;
+            if (delay > 8191) delay = 8191;
+            int readPos = s->reverbPos - delay;
+            if (readPos < 0) readPos += 8192;
+            float echo = s->reverb[k][readPos];
+            s->reverb[k][s->reverbPos] = x + echo * 0.30f;
+            if (g_reverbOn.load(std::memory_order_relaxed))
+                x += echo * 0.22f;
+
             v[k] = x;
             if (fabsf(x) > peak) peak = fabsf(x);
         }
@@ -217,6 +231,7 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
 
         for (ma_uint32 k = 0; k < ch && k < 2; k++)
             tmp[i * ch + k] = ToneClip(v[k] * s->lim) * trunkGain;
+        s->reverbPos = (s->reverbPos + 1) & 8191;
     }
 
     const float* filtered[1] = { tmp.data() };
@@ -230,7 +245,7 @@ static void EqSave()
     snprintf(path, sizeof(path), "%s/TrunkMusicEQ.cfg", kBaseDir);
     FILE* f = fopen(path, "w");
     if (!f) return;
-    fprintf(f, "%.1f %.1f %.1f\n", g_tone[0].load(), g_tone[1].load(), g_tone[2].load());
+    fprintf(f, "%.1f %.1f %.1f %.3f %d\n", g_tone[0].load(), g_tone[1].load(), g_tone[2].load(), g_userVol.load(), g_reverbOn.load() ? 1 : 0);
     fclose(f);
 }
 
@@ -240,10 +255,16 @@ static void EqLoad()
     snprintf(path, sizeof(path), "%s/TrunkMusicEQ.cfg", kBaseDir);
     FILE* f = fopen(path, "r");
     if (!f) return;
-    float v[3];
-    if (fscanf(f, "%f %f %f", &v[0], &v[1], &v[2]) == 3)
+    float v[3], volume = 1.0f;
+    int reverb = 0;
+    int n = fscanf(f, "%f %f %f %f %d", &v[0], &v[1], &v[2], &volume, &reverb);
+    if (n >= 3)
         for (int i = 0; i < 3; i++)
             g_tone[i] = fmaxf(-kToneMax, fminf(kToneMax, v[i]));
+    if (n >= 4)
+        g_userVol = fmaxf(0.0f, fminf(1.0f, volume));
+    if (n >= 5)
+        g_reverbOn = (reverb != 0);
     fclose(f);
 }
 
@@ -318,11 +339,13 @@ static void EqLayout()
     for (int i = 0; i < 3; i++)
     {
         float x = g_eqBox.l + w * (0.02f + 0.325f * i);
-        g_eqPreset[i] = { x, top + h * 0.04f, x + w * 0.31f, top + h * 0.25f };
+        g_eqPreset[i] = { x, top + h * 0.03f, x + w * 0.31f, top + h * 0.20f };
 
-        float y = top + h * (0.29f + 0.235f * i);
-        g_eqTrack[i] = { g_eqBox.l + w * 0.25f, y, g_eqBox.l + w * 0.83f, y + h * 0.21f };
+        float y = top + h * (0.25f + 0.19f * i);
+        g_eqTrack[i] = { g_eqBox.l + w * 0.25f, y, g_eqBox.l + w * 0.83f, y + h * 0.15f };
     }
+    g_reverbBox = { g_eqBox.l + w * 0.30f, top + h * 0.83f,
+                    g_eqBox.l + w * 0.70f, top + h * 0.97f };
 }
 
 static bool EqInside(const Box& b, float x, float y)
@@ -639,8 +662,8 @@ static void EqOnDraw()
     float w = g_eqBox.r - g_eqBox.l;
     FillBox(g_eqBox, CRGBA(8, 12, 22, 225));
 
-    static const char* preset[3] = { "NORMAL", "BAJO+", "MEDIO" };
-    static const char* name[3] = { "BAJO", "MEDIO", "AGUDO" };
+    static const char* preset[3] = { "NORMAL", "BAJO+", "AGUDO+" };
+    static const char* name[3] = { "VOLUMEN", "GRAVES", "AGUDOS" };
 
     for (int i = 0; i < 3; i++)
     {
@@ -650,27 +673,41 @@ static void EqOnDraw()
 
         const Box& t = g_eqTrack[i];
         float cy = (t.t + t.b) * 0.5f;
-        float v = g_tone[i].load();
-        float mid = (t.l + t.r) * 0.5f;
-        float knob = mid + (v / kToneMax) * (t.r - t.l) * 0.5f;
+        float v = (i == 0) ? g_userVol.load() * 100.0f
+                          : (i == 1) ? g_tone[0].load() : g_tone[2].load();
+        float norm = (i == 0) ? (v / 100.0f) : ((v + 12.0f) / 24.0f);
+        norm = fmaxf(0.0f, fminf(1.0f, norm));
+        float knob = t.l + norm * (t.r - t.l);
 
         FillBox(t.l, cy - 3.0f, t.r, cy + 3.0f, CRGBA(40, 55, 90, 255));
-        FillBox(fminf(mid, knob), cy - 3.0f, fmaxf(mid, knob), cy + 3.0f,
-                CRGBA(40, 150, 255, 255));
+        FillBox(t.l, cy - 3.0f, knob, cy + 3.0f, CRGBA(40, 150, 255, 255));
         FillCircle(knob, cy, (t.b - t.t) * 0.30f, CRGBA(170, 220, 255, 255));
 
-        char val[12];
-        snprintf(val, sizeof(val), "%+d", (int)lroundf(v));
+        char val[16];
+        if (i == 0) snprintf(val, sizeof(val), "%d%%", (int)lroundf(v));
+        else snprintf(val, sizeof(val), "%+d dB", (int)lroundf(v));
         EqText(g_eqBox.l + w * 0.03f, cy, name[i]);
-        EqText(g_eqBox.l + w * 0.88f, cy, val);
+        EqText(g_eqBox.l + w * 0.85f, cy, val);
     }
+
+    FillBox(g_reverbBox, g_reverbOn.load()
+            ? CRGBA(40, 150, 255, 255) : CRGBA(25, 70, 130, 255));
+    EqText(g_reverbBox.l + w * 0.08f,
+           (g_reverbBox.t + g_reverbBox.b) * 0.5f,
+           g_reverbOn.load() ? "REVERB: ACTIVADO" : "REVERB: DESACTIVADO");
 }
 
 static void EqSetFromX(int i, float x)
 {
     const Box& t = g_eqTrack[i];
-    float v = ((x - t.l) / (t.r - t.l) * 2.0f - 1.0f) * kToneMax;
-    g_tone[i] = fmaxf(-kToneMax, fminf(kToneMax, v));
+    float norm = (x - t.l) / (t.r - t.l);
+    norm = fmaxf(0.0f, fminf(1.0f, norm));
+    if (i == 0)
+        g_userVol = norm; // volumen de 0 a 100%
+    else if (i == 1)
+        g_tone[0] = -12.0f + norm * 24.0f; // graves
+    else
+        g_tone[2] = -12.0f + norm * 24.0f; // agudos
 }
 
 // Botones cuando un estilo los movio de lugar (misma accion que en radio.h).
@@ -770,22 +807,31 @@ static void EqOnTouch(int action, int finger, int x, int y)
 
         if (g_eqOpen && EqInside(g_eqBox, fx, fy))
         {
-            // NORMAL, BAJO+ (mas golpe sin ahogar), MEDIO
-            static const float preset[3][3] = { {0, 0, 0}, {7, -1, 2}, {-2, 6, 0} };
+            // Presets rapidos y controles de volumen/graves/agudos.
+            static const float preset[3][3] = { {0, 0, 0}, {7, -1, 2}, {0, 0, 8} };
 
             for (int i = 0; i < 3; i++)
             {
                 if (EqInside(g_eqPreset[i], fx, fy))
                 {
                     for (int k = 0; k < 3; k++) g_tone[k] = preset[i][k];
+                    g_userVol = 1.0f;
                     EqSave();
+                    return;
                 }
-                else if (EqInside(g_eqTrack[i], fx, fy))
+                if (EqInside(g_eqTrack[i], fx, fy))
                 {
                     g_eqDrag = i;
                     g_eqFinger = finger;
                     EqSetFromX(i, fx);
+                    return;
                 }
+            }
+            if (EqInside(g_reverbBox, fx, fy))
+            {
+                g_reverbOn = !g_reverbOn.load();
+                EqSave();
+                return;
             }
             return;
         }
