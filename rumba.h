@@ -5,6 +5,7 @@
 #include <ctime>
 
 static const float kRumbaLejos = 120.0f;       // si te alejas, se quita
+static const long long kRumbaPausa = 10000;    // pausa o app fuera mas de 10 s = quitar todo
 static const long long kRumbaDados = 120000;   // tira los dados cada 2 minutos
 
 enum { R_TRANQUILA = 0, R_FIESTA, R_EXHIBICION };
@@ -489,8 +490,29 @@ static void RumbaGente(long long now, float dt)
 // Se llama desde el hook del juego, sin g_mtx tomado.
 static void RumbaTick()
 {
-    if (g_gamePaused.load()) return;
     long long now = NowMs();
+
+    // Si saliste del juego (menu largo, otra app, pantalla apagada), se quita todo.
+    static long long ultTick = 0, pausaDesde = 0;
+    bool pausado = g_gamePaused.load();
+    if (g_rActiva && ultTick != 0 && now - ultTick > kRumbaPausa)
+    {
+        Log("RUMBA: saliste del juego, se quita todo.");
+        RumbaQuitar();
+    }
+    if (pausado)
+    {
+        if (pausaDesde == 0) pausaDesde = now;
+        if (g_rActiva && now - pausaDesde > kRumbaPausa)
+        {
+            Log("RUMBA: pausa larga, se quita todo.");
+            RumbaQuitar();
+        }
+        ultTick = now;
+        return;
+    }
+    pausaDesde = 0;
+    ultTick = now;
 
     // Si de golpe estas muy lejos, cargaste partida: soltar la lista.
     static CVector ult;
