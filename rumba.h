@@ -1,29 +1,64 @@
-// rumba.h - Rumba callejera, PASO 1: boton de prueba con 2 o 3 deportivos.
+// rumba.h v2 - Rumba callejera: tuning, gente, cajuela, policia y azar.
 // Se incluye en main.cpp DESPUES de eq.h y skins.h.
 #pragma once
 
-static const int kRumbaMax = 3;
-static const float kRumbaLejos = 120.0f; // si te alejas, la rumba se quita
+static const float kRumbaLejos = 120.0f;       // si te alejas, se quita
+static const long long kRumbaDados = 180000;   // tira los dados cada 3 minutos
 
-struct RumbaCarro { CVehicle* v; void* vt; float x, y; };
-static RumbaCarro g_rumba[kRumbaMax];
-static int g_rumbaN = 0;
-static bool g_rumbaPedida = false;
-static Box g_rumbaBox;
+enum { R_TRANQUILA = 0, R_FIESTA, R_EXHIBICION };
 
+struct RCar { CVehicle* v; void* vt; int ref; };
+struct RPed { void* p; void* vt; int ref; int anim; };
+static std::vector<RCar> g_rCars;
+static std::vector<RPed> g_rPeds;
+static std::mt19937 g_rRng(std::random_device{}());
+
+static bool g_rActiva = false, g_rPedida = false, g_rPolicia = false;
+static float g_rAtencion = 0.0f, g_rRitmo = 1.0f, g_rX = 0.0f, g_rY = 0.0f;
+static long long g_rPoliciaMs = 0, g_rPasoMs = 0, g_rAnimMs = 0, g_rCajuelaMs = 0;
+static Box g_rBtn, g_rBar;
+
+// ---------------- FUNCIONES DEL JUEGO ----------------
 typedef void (*FnRReq)(int, int);
 typedef void (*FnRLoad)(bool);
-typedef CVehicle* (*FnRCar)(int, CVector, unsigned char);
+typedef CVehicle* (*FnRMakeCar)(int, CVector, unsigned char);
 typedef void (*FnREnt)(void*);
 typedef float (*FnRGround)(float, float);
-typedef void (*FnRUp)(void*, int);
+typedef void (*FnRInt)(void*, int);
+typedef void (*FnRBoot)(void*);
+typedef void* (*FnRNew)(size_t);
+typedef void (*FnRPedCtor)(void*, int, unsigned int);
+typedef void (*FnRByte)(void*, unsigned char);
+typedef int (*FnRGetRef)(void*);
+typedef void* (*FnRFromRef)(int);
+typedef int (*FnRBlockIdx)(const char*);
+typedef void* (*FnRBlock)(const char*);
+typedef void* (*FnRAnim)(const char*, const void*);
+typedef void* (*FnRBlend)(void*, void*, int, float);
 
 static FnRReq rReq;
 static FnRLoad rLoad;
-static FnRCar rCar;
-static FnREnt rRemove, rRefs;
+static FnRMakeCar rMakeCar;
+static FnREnt rAdd, rRemove, rRefs;
 static FnRGround rGround;
-static FnRUp rUpgrade;
+static FnRInt rUpgrade, rRemap;
+static FnRBoot rBoot;
+static FnRNew rPedNew;
+static FnRPedCtor rPedCtor;
+static FnRByte rCreatedBy;
+static FnRGetRef rVehRef, rPedRef;
+static FnRFromRef rVehFrom, rPedFrom;
+static FnRBlockIdx rBlockIdx;
+static FnRBlock rBlock;
+static FnRAnim rAnim;
+static FnRBlend rBlend;
+static uint8_t* rDia = nullptr;
+
+template <class T> static void RSym(T& f, const char* name)
+{
+    f = (T)FindGameSym(name, name);
+    if (!f) Log(std::string("RUMBA: FALTA ") + name);
+}
 
 static bool RumbaResolve()
 {
@@ -31,124 +66,351 @@ static bool RumbaResolve()
     if (tried) return ok;
     tried = true;
 
-    rReq = (FnRReq)FindGameSym("_ZN10CStreaming12RequestModelEii", "CStreaming_RequestModel");
-    rLoad = (FnRLoad)FindGameSym("_ZN10CStreaming22LoadAllRequestedModelsEb", "CStreaming_LoadAllRequestedModels");
-    rCar = (FnRCar)FindGameSym("_ZN8CCarCtrl18CreateCarForScriptEi7CVectorh", "CCarCtrl_CreateCarForScript");
-    rRemove = (FnREnt)FindGameSym("_ZN6CWorld6RemoveEP7CEntity", "CWorld_Remove");
-    rRefs = (FnREnt)FindGameSym("_ZN6CWorld32RemoveReferencesToDeletedObjectEP7CEntity", "CWorld_RemoveReferences");
-    rGround = (FnRGround)FindGameSym("_ZN6CWorld19FindGroundZForCoordEff", "CWorld_FindGroundZForCoord");
-    rUpgrade = (FnRUp)FindGameSym("_ZN7CVehicle17AddVehicleUpgradeEi", "CVehicle_AddVehicleUpgrade");
+    RSym(rReq, "_ZN10CStreaming12RequestModelEii");
+    RSym(rLoad, "_ZN10CStreaming22LoadAllRequestedModelsEb");
+    RSym(rMakeCar, "_ZN8CCarCtrl18CreateCarForScriptEi7CVectorh");
+    RSym(rAdd, "_ZN6CWorld3AddEP7CEntity");
+    RSym(rRemove, "_ZN6CWorld6RemoveEP7CEntity");
+    RSym(rRefs, "_ZN6CWorld32RemoveReferencesToDeletedObjectEP7CEntity");
+    RSym(rGround, "_ZN6CWorld19FindGroundZForCoordEff");
+    RSym(rUpgrade, "_ZN8CVehicle17AddVehicleUpgradeEi");
+    RSym(rRemap, "_ZN8CVehicle8SetRemapEi");
+    RSym(rBoot, "_ZN11CAutomobile7PopBootEv");
+    RSym(rPedNew, "_ZN4CPednwEm");
+    RSym(rPedCtor, "_ZN12CCivilianPedC1E8ePedTypej");
+    RSym(rCreatedBy, "_ZN4CPed16SetCharCreatedByEh");
+    RSym(rVehRef, "_ZN6CPools13GetVehicleRefEP8CVehicle");
+    RSym(rVehFrom, "_ZN6CPools10GetVehicleEi");
+    RSym(rPedRef, "_ZN6CPools9GetPedRefEP4CPed");
+    RSym(rPedFrom, "_ZN6CPools6GetPedEi");
+    RSym(rBlockIdx, "_ZN12CAnimManager22GetAnimationBlockIndexEPKc");
+    RSym(rBlock, "_ZN12CAnimManager17GetAnimationBlockEPKc");
+    RSym(rAnim, "_ZN12CAnimManager12GetAnimationEPKcPK10CAnimBlock");
+    RSym(rBlend, "_ZN12CAnimManager14BlendAnimationEP7RpClumpP19CAnimBlendHierarchyif");
+    rDia = (uint8_t*)FindGameSym("_ZN6CClock10CurrentDayE", "_ZN6CClock10CurrentDayE");
 
-    ok = rReq && rLoad && rCar && rRemove;
-    Log(std::string("RUMBA: funciones ") + (ok ? "OK" : "FALTAN") +
-        " carro=" + (rCar ? "1" : "0") + " suelo=" + (rGround ? "1" : "0") +
-        " tuning=" + (rUpgrade ? "1" : "0"));
+    ok = rReq && rLoad && rMakeCar && rAdd && rRemove;
     return ok;
 }
 
-static void RumbaModelo(int id)
+static void RModelo(int id) { rReq(id, 8); rLoad(false); }
+static int RAzar(int n) { return (int)(g_rRng() % (unsigned)n); }
+
+static float RSuelo(float x, float y, float z)
 {
-    rReq(id, 8);
-    rLoad(false);
+    if (!rGround) return z;
+    float g = rGround(x, y);
+    return fabsf(g - z) < 4.0f ? g + 1.0f : z;
+}
+
+// ---------------- ANIMACIONES ----------------
+struct RAnimDef { const char* bloque; const char* nombre; };
+static const RAnimDef kRAnims[] = {
+    { "DANCING", "dance_loop" },       // 0 bailar
+    { "DANCING", "DNCE_M_A" },         // 1 bailar
+    { "BAR", "dnk_stndM_loop" },       // 2 beber
+    { "SMOKING", "M_smkstnd_loop" },   // 3 fumar
+    { "ON_LOOKERS", "wave_loop" },     // 4 saludar
+    { "ON_LOOKERS", "shout_loop" },    // 5 gritar / mirar
+    { "FOOD", "EAT_Burger" },          // 6 comer
+};
+
+static void RAnimar(const RPed& r)
+{
+    if (r.anim < 0 || !rBlockIdx || !rBlock || !rAnim || !rBlend) return;
+    const RAnimDef& d = kRAnims[r.anim];
+    int idx = rBlockIdx(d.bloque);
+    if (idx < 0) return;
+    RModelo(25575 + idx); // archivo IFP
+    void* block = rBlock(d.bloque);
+    void* clump = SpkRwObj(r.p);
+    if (!block || !clump) return;
+    void* anim = rAnim(d.nombre, block);
+    if (anim) rBlend(clump, anim, 2, 4.0f); // 2 = en bucle
+}
+
+// ---------------- CREAR Y QUITAR ----------------
+static bool RPedVivo(const RPed& r)
+{
+    if (rPedFrom && rPedRef && rPedFrom(r.ref) != r.p) return false;
+    return *(void**)r.p == r.vt;
+}
+
+static bool RCarVivo(const RCar& r)
+{
+    if (rVehFrom && rVehRef && rVehFrom(r.ref) != (void*)r.v) return false;
+    return *(void**)r.v == r.vt;
+}
+
+static void RBorrar(void* e)
+{
+    rRemove(e);
+    if (rRefs) rRefs(e);
+    (*(void (***)(void*))e)[1](e); // destructor que libera la memoria
+}
+
+static void RumbaPed(int modelo, int tipo, float x, float y, float z, float mira, int anim)
+{
+    if (!rPedNew || !rPedCtor) return;
+    RModelo(modelo);
+    void* p = rPedNew(0x1000);
+    if (!p) return;
+    rPedCtor(p, tipo, (unsigned)modelo);
+    if (rCreatedBy) rCreatedBy(p, 2); // que el juego no lo borre solo
+
+    float* s = (float*)((char*)p + 8); // x, y, z, giro
+    s[0] = x; s[1] = y; s[2] = z; s[3] = mira;
+    float* m = SpkMat(p);
+    if (m)
+    {
+        float c = cosf(mira), n = sinf(mira);
+        m[0] = c;  m[1] = n; m[2] = 0;
+        m[4] = -n; m[5] = c; m[6] = 0;
+        m[8] = 0;  m[9] = 0; m[10] = 1;
+        m[12] = x; m[13] = y; m[14] = z;
+    }
+    rAdd(p);
+
+    RPed r = { p, *(void**)p, rPedRef ? rPedRef(p) : 0, anim };
+    g_rPeds.push_back(r);
+    RAnimar(r);
+}
+
+static CVehicle* RumbaCarro(int modelo, float x, float y, float z)
+{
+    CVector pos = FindPlayerCoors(-1);
+    pos.x = x;
+    pos.y = y;
+    pos.z = RSuelo(x, y, z);
+    RModelo(modelo);
+    CVehicle* v = rMakeCar(modelo, pos, 0);
+    if (!v) return nullptr;
+    g_rCars.push_back({ v, *(void**)v, rVehRef ? rVehRef(v) : 0 });
+    return v;
+}
+
+// escape, techo, falda, falda, parachoques delantero, trasero, aleron
+struct RTuner { int modelo; int kit[2][7]; };
+static const RTuner kRTuners[6] = {
+    { 562, { {1034,1038,1036,1040,1171,1149,1147}, {1037,1035,1039,1041,1172,1148,1146} } },
+    { 565, { {1046,1054,1047,1051,1153,1150,1049}, {1045,1053,1048,1052,1152,1151,1050} } },
+    { 559, { {1065,1067,1069,1071,1160,1159,1162}, {1066,1068,1070,1072,1173,1161,1158} } },
+    { 561, { {1064,1055,1056,1062,1155,1154,1058}, {1059,1061,1057,1063,1157,1156,1060} } },
+    { 560, { {1028,1032,1026,1027,1169,1141,1138}, {1029,1033,1031,1030,1170,1140,1139} } },
+    { 558, { {1092,1088,1090,1094,1166,1168,1164}, {1089,1091,1093,1095,1165,1167,1163} } },
+};
+
+static void RPieza(CVehicle* v, int id)
+{
+    RModelo(id);
+    rUpgrade(v, id);
+}
+
+// nivel: 0 = solo rines, 1 = a medias, 2 = completo
+static void RTunear(CVehicle* v, const RTuner& t, int nivel)
+{
+    if (!rUpgrade) return;
+    RPieza(v, 1073 + RAzar(13)); // rines
+    if (nivel == 0) return;
+    const int* k = t.kit[RAzar(2)];
+    RPieza(v, k[0]);
+    RPieza(v, k[6]);
+    RPieza(v, 1010); // nitro
+    if (nivel == 1) return;
+    for (int i = 1; i <= 5; i++) RPieza(v, k[i]);
+    if (rRemap) rRemap(v, RAzar(3)); // vinilos
 }
 
 static void RumbaQuitar()
 {
-    CVehicle* mio = FindPlayerVehicle(-1, false);
-    for (int i = 0; i < g_rumbaN; i++)
-    {
-        CVehicle* v = g_rumba[i].v;
-        // Si ya no es el mismo objeto, o te montaste en el, no se toca.
-        if (*(void**)v != g_rumba[i].vt || v == mio) continue;
+    for (auto& r : g_rPeds)
+        if (RPedVivo(r)) RBorrar(r.p);
+    g_rPeds.clear();
 
-        RumbaRemoveCar(v); // primero la musica
-        rRemove(v);
-        if (rRefs) rRefs(v);
-        (*(void (***)(void*))v)[1](v); // destructor que libera la memoria
+    CVehicle* mio = FindPlayerVehicle(-1, false);
+    for (auto& r : g_rCars)
+    {
+        RumbaRemoveCar(r.v); // primero la musica
+        if (RCarVivo(r) && r.v != mio) RBorrar(r.v); // el tuyo no se toca
     }
-    g_rumbaN = 0;
+    g_rCars.clear();
+    g_rActiva = g_rPolicia = false;
     Log("RUMBA: quitada.");
 }
 
-static void RumbaCrear()
+static void RumbaCrear(float distancia)
 {
     if (!RumbaResolve()) return;
 
-    // Elegy, Flash, Jester, Stratum, Sultan, Uranus
-    static const int kDeportivos[6] = { 562, 565, 559, 561, 560, 558 };
-    static std::mt19937 rng(std::random_device{}());
-
+    int tipo = RAzar(3);
     CVector p = FindPlayerCoors(-1);
     CVector right = reinterpret_cast<CPlaceable*>(&TheCamera)->GetRight();
     float len = sqrtf(right.x * right.x + right.y * right.y);
     if (len < 0.01f) return;
-    float rx = right.x / len, ry = right.y / len;
-    float fx = -ry, fy = rx; // hacia donde mira la camara
+    float cx = p.x - right.y / len * distancia; // delante de la camara
+    float cy = p.y + right.x / len * distancia;
 
-    int n = 2 + (int)(rng() % 2u);
-    int primero = (int)(rng() % 6u);
+    // Carro principal: el unico que suena, con la cajuela arriba.
+    int primero = RAzar(6);
+    CVehicle* dj = RumbaCarro(kRTuners[primero].modelo, cx, cy, p.z);
+    if (!dj) return;
+    RTunear(dj, kRTuners[primero], 2);
 
-    for (int i = 0; i < n; i++)
+    CPlaceable* plc = reinterpret_cast<CPlaceable*>(dj);
+    CVector dp = plc->GetPosition();
+    CVector f = plc->GetForward();
+    float sx = f.y, sy = -f.x; // lado derecho del carro
+
+    // Otros tuneados a los lados, con distinto nivel.
+    int tuneados = (tipo == R_TRANQUILA) ? 1 : 2;
+    for (int i = 0; i < tuneados; i++)
     {
-        int id = kDeportivos[(primero + i) % 6];
-        float lado = (i - (n - 1) * 0.5f) * 4.5f;
-
-        CVector pos = p;
-        pos.x = p.x + fx * 10.0f + rx * lado;
-        pos.y = p.y + fy * 10.0f + ry * lado;
-        pos.z = p.z + 0.5f;
-        if (rGround)
-        {
-            float z = rGround(pos.x, pos.y);
-            if (fabsf(z - p.z) < 4.0f) pos.z = z + 1.0f;
-        }
-
-        RumbaModelo(id);
-        CVehicle* v = rCar(id, pos, 0);
-        if (!v) { Log("RUMBA: no se pudo crear el carro."); continue; }
-
-        if (rUpgrade)
-        {
-            int rines = 1073 + (int)(rng() % 13u); // rines 1073 a 1085
-            RumbaModelo(rines);
-            rUpgrade(v, rines);
-            RumbaModelo(1010); // nitro
-            rUpgrade(v, 1010);
-        }
-
-        g_rumba[g_rumbaN].v = v;
-        g_rumba[g_rumbaN].vt = *(void**)v;
-        g_rumba[g_rumbaN].x = pos.x;
-        g_rumba[g_rumbaN].y = pos.y;
-        g_rumbaN++;
-
-        RumbaAddCar(v); // musica, 10 a 65 %
-        SkCar* skin = SkCarFor((void*)v);
-        skin->style = kSkList[i % 4];
-        skin->on = true;
+        const RTuner& t = kRTuners[(primero + i + 1) % 6];
+        float lado = (i == 0) ? -4.5f : 4.5f;
+        CVehicle* v = RumbaCarro(t.modelo, dp.x + sx * lado, dp.y + sy * lado, dp.z);
+        if (v) RTunear(v, t, tipo == R_EXHIBICION ? 2 : RAzar(3));
     }
 
-    Log("RUMBA: carros creados = " + std::to_string(g_rumbaN));
+    // Carros normales, sin tuning.
+    static const int kNormales[8] = { 400, 405, 422, 475, 536, 567, 489, 421 };
+    int normales = (tipo == R_TRANQUILA) ? 1 : 2;
+    for (int i = 0; i < normales; i++)
+    {
+        float lado = (i == 0) ? 9.0f : -9.0f;
+        RumbaCarro(kNormales[RAzar(8)], dp.x + sx * lado, dp.y + sy * lado, dp.z);
+    }
+
+    for (auto& r : g_rCars)
+    {
+        SkCar* skin = SkCarFor((void*)r.v);
+        skin->on = true;
+    }
+    RumbaAddCar(dj);
+
+    // Gente detras de la cajuela, mirando al carro.
+    bool playa = dp.z < 7.0f;
+    static const int kPlayaH[2] = { 18, 45 }, kPlayaM[3] = { 138, 139, 140 };
+    static const int kCalleH[5] = { 19, 21, 23, 28, 29 }, kCalleM[4] = { 55, 56, 91, 93 };
+    static const int kFiesta[8] = { 0, 1, 0, 2, 1, 4, 0, 3 };
+    static const int kTranqui[8] = { 2, 3, 6, 3, 2, 5, 2, 6 };
+    static const int kMirones[8] = { 5, 4, 3, 2, 5, 6, 4, 0 };
+    const int* anims = tipo == R_FIESTA ? kFiesta : (tipo == R_TRANQUILA ? kTranqui : kMirones);
+    int gente = tipo == R_FIESTA ? 8 : (tipo == R_TRANQUILA ? 4 : 6);
+
+    for (int i = 0; i < gente; i++)
+    {
+        float lado = ((i % 4) - 1.5f) * 1.6f + (RAzar(60) - 30) * 0.01f;
+        float atras = 4.0f + (i / 4) * 1.7f + RAzar(50) * 0.01f;
+        float x = dp.x - f.x * atras + sx * lado;
+        float y = dp.y - f.y * atras + sy * lado;
+        float mira = atan2f(-(dp.x - x), dp.y - y);
+        bool mujer = (i % 2) == 1;
+        int modelo = playa ? (mujer ? kPlayaM[RAzar(3)] : kPlayaH[RAzar(2)])
+                           : (mujer ? kCalleM[RAzar(4)] : kCalleH[RAzar(5)]);
+        RumbaPed(modelo, mujer ? 5 : 4, x, y, RSuelo(x, y, dp.z), mira, anims[i]);
+    }
+
+    g_rActiva = true;
+    g_rPolicia = false;
+    g_rAtencion = 0.0f;
+    g_rRitmo = 0.5f + RAzar(120) * 0.01f; // la policia tarda de 1 a 3 minutos
+    g_rX = dp.x;
+    g_rY = dp.y;
+    g_rPasoMs = NowMs();
+    Log("RUMBA: tipo=" + std::to_string(tipo) + " carros=" + std::to_string(g_rCars.size()) +
+        " gente=" + std::to_string(g_rPeds.size()));
 }
 
+// ---------------- POLICIA ----------------
+static void RumbaPolicia()
+{
+    g_rPolicia = true;
+    g_rPoliciaMs = NowMs();
+    if (g_rCars.empty()) return;
+
+    CVehicle* dj = g_rCars[0].v;
+    RumbaRemoveCar(dj); // apagan la musica
+
+    CPlaceable* plc = reinterpret_cast<CPlaceable*>(dj);
+    CVector p = plc->GetPosition();
+    CVector f = plc->GetForward();
+    float x = p.x - f.x * 13.0f, y = p.y - f.y * 13.0f;
+    RumbaCarro(596, x, y, p.z); // patrulla
+    float mira = atan2f(-(p.x - x), p.y - y);
+    for (int i = 0; i < 2; i++)
+    {
+        float px = x + f.x * 3.0f + f.y * (i ? 1.5f : -1.5f);
+        float py = y + f.y * 3.0f - f.x * (i ? 1.5f : -1.5f);
+        RumbaPed(280, 6, px, py, RSuelo(px, py, p.z), mira, 5);
+    }
+    for (auto& r : g_rPeds) { r.anim = 5; RAnimar(r); }
+    Log("RUMBA: llego la policia.");
+}
+
+// ---------------- CICLO ----------------
 // Se llama desde el hook del juego, sin g_mtx tomado.
 static void RumbaTick()
 {
     if (g_gamePaused.load()) return;
+    long long now = NowMs();
 
-    if (g_rumbaPedida)
+    static long long dados = 0;
+    if (dados == 0) dados = now;
+
+    if (g_rPedida)
     {
-        g_rumbaPedida = false;
-        if (g_rumbaN > 0) RumbaQuitar();
-        else RumbaCrear();
+        g_rPedida = false;
+        if (g_rActiva) RumbaQuitar();
+        else RumbaCrear(11.0f);
         return;
     }
 
-    if (g_rumbaN > 0)
+    if (!g_rActiva)
     {
-        CVector p = FindPlayerCoors(-1);
-        float dx = p.x - g_rumba[0].x, dy = p.y - g_rumba[0].y;
-        if (dx * dx + dy * dy > kRumbaLejos * kRumbaLejos) RumbaQuitar();
+        if (now - dados < kRumbaDados) return;
+        dados = now;
+        if (!RumbaResolve()) return;
+        int dia = rDia ? *rDia : 0; // 1=domingo, 6=viernes, 7=sabado
+        bool finde = dia == 1 || dia == 6 || dia == 7;
+        if (RAzar(100) < (finde ? 70 : 15))
+            RumbaCrear(FindPlayerVehicle(-1, false) ? 30.0f : 15.0f);
+        return;
+    }
+
+    dados = now;
+    float dt = (now - g_rPasoMs) * 0.001f;
+    if (dt > 0.2f) dt = 0.2f;
+    g_rPasoMs = now;
+
+    CVector p = FindPlayerCoors(-1);
+    float dx = p.x - g_rX, dy = p.y - g_rY;
+    if (dx * dx + dy * dy > kRumbaLejos * kRumbaLejos) { RumbaQuitar(); return; }
+
+    if (!g_rPolicia)
+    {
+        g_rAtencion += dt * g_rRitmo;
+        if (rBoot && !g_rCars.empty() && RCarVivo(g_rCars[0]) && now - g_rCajuelaMs > 500)
+        {
+            g_rCajuelaMs = now;
+            rBoot(g_rCars[0].v);
+        }
+        if (now - g_rAnimMs > 8000)
+        {
+            g_rAnimMs = now;
+            for (auto& r : g_rPeds) if (RPedVivo(r)) RAnimar(r);
+        }
+        if (g_rAtencion >= 100.0f) RumbaPolicia();
+        return;
+    }
+
+    // Tras 5 segundos la gente se va poco a poco; a los 15 se va todo.
+    static long long sale = 0;
+    if (now - g_rPoliciaMs > 15000) { RumbaQuitar(); return; }
+    if (now - g_rPoliciaMs > 5000 && now - sale > 700 && !g_rPeds.empty())
+    {
+        sale = now;
+        if (RPedVivo(g_rPeds.front())) RBorrar(g_rPeds.front().p);
+        g_rPeds.erase(g_rPeds.begin());
     }
 }
 
@@ -157,20 +419,30 @@ static void RumbaOnDraw()
     if (g_gamePaused.load()) return;
     float W = (float)RsGlobal.maximumWidth;
     float H = (float)RsGlobal.maximumHeight;
-    g_rumbaBox = { W * 0.02f, H * 0.42f, W * 0.15f, H * 0.50f };
-    FillBox(g_rumbaBox, CRGBA(200, 60, 150, 220));
-    GarTexto(g_rumbaBox, g_rumbaN > 0 ? "QUITAR" : "RUMBA");
+    g_rBtn = { W * 0.02f, H * 0.42f, W * 0.15f, H * 0.50f };
+    FillBox(g_rBtn, CRGBA(200, 60, 150, 220));
+    GarTexto(g_rBtn, g_rActiva ? "QUITAR" : "RUMBA");
+
+    if (!g_rActiva) return;
+    g_rBar = { g_rBtn.l, H * 0.51f, g_rBtn.r, H * 0.56f };
+    float k = g_rAtencion > 100.0f ? 1.0f : g_rAtencion / 100.0f;
+    FillBox(g_rBar, CRGBA(20, 20, 30, 200));
+    FillBox({ g_rBar.l, g_rBar.t, g_rBar.l + (g_rBar.r - g_rBar.l) * k, g_rBar.b },
+            CRGBA(40, 110, 220, 230));
+    char b[32];
+    snprintf(b, sizeof(b), "%s %d", g_rPolicia ? "POLICIA" : "ALERTA", (int)(k * 100));
+    GarTexto(g_rBar, b);
 }
 
 static void RumbaOnTouch(int action, int finger, int x, int y)
 {
     if (action != 2 || g_gamePaused.load()) return; // 2 = toque nuevo
-    if (GarDentro(g_rumbaBox, (float)x, (float)y)) g_rumbaPedida = true;
+    if (GarDentro(g_rBtn, (float)x, (float)y)) g_rPedida = true;
 }
 
 static void RumbaInstall()
 {
     Events::drawHudEvent += RumbaOnDraw;
     Events::touchScreenEvent += RumbaOnTouch;
-    Log("RUMBA: paso 1 listo.");
+    Log("RUMBA: v2 lista.");
 }
