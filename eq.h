@@ -13,13 +13,13 @@
 // ---------------- DATOS ----------------
 static std::atomic<float> g_tone[3];          // dB: bajo, medio, agudo
 static const float kToneMax = 15.0f;          // de -15 a +15
-static const float kExtraGain = 2.8f;         // ganancia de salida moderada; el limitador controla picos
-static const float kBassBoost = 3.2f;         // pegada de graves
-static const float kSubBoost = 2.4f;          // extension de subgrave para efecto de subwoofer
-static const float kTrebleBoost = 1.6f;       // detalle sin aspereza
-static const float kVoiceBoost = 2.2f;        // presencia vocal para evitar que el bajo la tape
-static const float kHarmDrive = 2.0f;         // armonicos audibles del bajo
-static const float kHarmMix = 0.12f;          // refuerzo moderado del grave
+static const float kExtraGain = 4.0f;         // mas nivel de salida para modo SPL
+static const float kBassBoost = 5.0f;         // graves fuertes
+static const float kSubBoost = 3.8f;          // subgrave profundo
+static const float kTrebleBoost = 1.8f;       // conserva ataque y detalle
+static const float kVoiceBoost = 2.6f;        // evita que la musica pierda presencia
+static const float kHarmDrive = 2.8f;         // armonicos mas notorios del bajo
+static const float kHarmMix = 0.18f;          // mas cuerpo audible en equipos pequenos
 static bool g_eqOpen = false;
 static int  g_eqDrag = -1;                    // barra que se esta moviendo
 static int  g_eqFinger = -1;
@@ -166,7 +166,7 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
     // No sumar los dB de bandas distintas: esa compensacion excesiva apagaba
     // toda la musica al subir MEDIOS, GRAVES y AGUDOS juntos.
     // Se usa el mayor realce como referencia y el limitador controla los picos.
-    float pre = kExtraGain * powf(10.0f, -maxBoost * 0.28f / 20.0f);
+    float pre = kExtraGain * powf(10.0f, -maxBoost * 0.12f / 20.0f);
 
     // Armonicos del bajo: hacen que el bajo se OIGA en bocinas de celular y audifonos.
     float aB = 1.0f - expf(-6.2831853f * 130.0f / g_engSr);
@@ -182,7 +182,8 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
     float cutoff = kClosedCutoff + (20000.0f - kClosedCutoff) * op * op;
     bool useLp = op < 0.97f;
     float lpA = 1.0f - expf(-6.2831853f * cutoff / g_engSr);
-    float release = 1.0f - expf(-1.0f / (0.25f * g_engSr));
+    const float limiterAttack = 1.0f - expf(-1.0f / (0.003f * g_engSr));
+    const float limiterRelease = 1.0f - expf(-1.0f / (0.080f * g_engSr));
 
     for (ma_uint32 i = 0; i < frames; i++)
     {
@@ -249,9 +250,11 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
             if (fabsf(x) > peak) peak = fabsf(x);
         }
 
-        // Limitador: baja rapido en los golpes y vuelve suave (fuerte sin romper).
-        s->lim += (1.0f - s->lim) * release;
-        if (peak * s->lim > 0.95f) s->lim = 0.95f / peak;
+        // Limitador con ataque y recuperacion rapidos: evita que el grave
+        // mantenga todo el tema hundido despues de cada golpe.
+        float targetLim = (peak > 0.95f) ? (0.95f / peak) : 1.0f;
+        float limCoef = (targetLim < s->lim) ? limiterAttack : limiterRelease;
+        s->lim += (targetLim - s->lim) * limCoef;
 
         for (ma_uint32 k = 0; k < ch && k < 2; k++)
             tmp[i * ch + k] = ToneClip(v[k] * s->lim) * trunkGain;
