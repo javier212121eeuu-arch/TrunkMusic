@@ -13,13 +13,13 @@
 // ---------------- DATOS ----------------
 static std::atomic<float> g_tone[3];          // dB: bajo, medio, agudo
 static const float kToneMax = 15.0f;          // de -15 a +15
-static const float kExtraGain = 4.2f;         // pequeno aumento de nivel percibido
-static const float kBassBoost = 2.3f;         // cuerpo y pegada en graves
-static const float kSubBoost = 1.6f;          // extension de subgrave moderada
-static const float kTrebleBoost = 1.4f;       // detalle sin aspereza
-static const float kVoiceBoost = 2.0f;        // presencia para que la voz no quede tapada
-static const float kHarmDrive = 1.8f;         // armonicos controlados del bajo
-static const float kHarmMix = 0.10f;          // refuerzo audible sin embarrar
+static const float kExtraGain = 2.8f;         // ganancia de salida moderada; el limitador controla picos
+static const float kBassBoost = 3.2f;         // pegada de graves
+static const float kSubBoost = 2.4f;          // extension de subgrave para efecto de subwoofer
+static const float kTrebleBoost = 1.6f;       // detalle sin aspereza
+static const float kVoiceBoost = 2.2f;        // presencia vocal para evitar que el bajo la tape
+static const float kHarmDrive = 2.0f;         // armonicos audibles del bajo
+static const float kHarmMix = 0.12f;          // refuerzo moderado del grave
 static bool g_eqOpen = false;
 static int  g_eqDrag = -1;                    // barra que se esta moviendo
 static int  g_eqFinger = -1;
@@ -146,14 +146,14 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
     tmp.assign(in[0], in[0] + (size_t)frames * ch);
 
     float c[5][5];
-    float boost = 0.0f;
+    float maxBoost = 0.0f;
     for (int f = 0; f < 3; f++)
     {
         float fixedDb = (f == 0) ? kBassBoost : (f == 2) ? kTrebleBoost : 0.0f;
         float tgt = g_tone[f].load() + fixedDb;
         s->gain[f] += 0.3f * (tgt - s->gain[f]);
         ToneCoefs(f, s->gain[f], c[f]);
-        boost += fmaxf(0.0f, s->gain[f]);
+        maxBoost = fmaxf(maxBoost, fmaxf(0.0f, s->gain[f]));
     }
     ToneCoefs(3, kVoiceBoost, c[3]);
 
@@ -161,10 +161,12 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
     float subTgt = kSubBoost + fmaxf(0.0f, g_tone[0].load()) * 0.4f;
     s->sub += 0.3f * (subTgt - s->sub);
     ToneCoefs(4, s->sub, c[4]);
-    boost += fmaxf(0.0f, s->sub);
+    maxBoost = fmaxf(maxBoost, fmaxf(0.0f, s->sub));
 
-    // Compensa las bandas elevadas antes del limitador para conservar margen.
-    float pre = kExtraGain * powf(10.0f, -boost * 0.78f / 20.0f);
+    // No sumar los dB de bandas distintas: esa compensacion excesiva apagaba
+    // toda la musica al subir MEDIOS, GRAVES y AGUDOS juntos.
+    // Se usa el mayor realce como referencia y el limitador controla los picos.
+    float pre = kExtraGain * powf(10.0f, -maxBoost * 0.28f / 20.0f);
 
     // Armonicos del bajo: hacen que el bajo se OIGA en bocinas de celular y audifonos.
     float aB = 1.0f - expf(-6.2831853f * 130.0f / g_engSr);
@@ -215,12 +217,12 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
             float envCoef = (absBass > s->bassEnv[k]) ? attack : releaseBass;
             s->bassEnv[k] += envCoef * (absBass - s->bassEnv[k]);
             float bassGain = 1.0f;
-            const float threshold = 0.22f;
+            const float threshold = 0.28f;
             if (s->bassEnv[k] > threshold)
             {
                 float over = s->bassEnv[k] / threshold;
                 bassGain = powf(over, -(1.0f - 1.0f / 2.2f));
-                if (bassGain < 0.58f) bassGain = 0.58f;
+                if (bassGain < 0.70f) bassGain = 0.70f;
             }
             x += bass * (bassGain - 1.0f);
 
