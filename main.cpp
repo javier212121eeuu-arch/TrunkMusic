@@ -88,8 +88,8 @@ static const int kEqBands = 12;
 static std::atomic<float> g_eq[kEqBands];
 static ma_uint32 g_engCh = 2;
 static float g_engSr = 44100.0f;
-static const float kEqFloorDb = -75.0f; // sube si las barras se ven muy bajas
-static const float kEqTopDb = -20.0f;   // baja si las barras se ven pegadas al tope
+static const float kEqFloorDb = -70.0f; // sube si las barras se ven muy bajas
+static const float kEqTopDb = -15.0f;   // baja si las barras se ven pegadas al tope
 
 struct TapNode
 {
@@ -245,7 +245,8 @@ static Track* g_active = nullptr;
 static Track* g_lastActive = nullptr;
 static int g_frame = 0;
 
-static const float kBaseVol = 1.0f;
+// VOLUMEN DE TU MUSICA: 1.0 = normal. Si distorsiona, baja a 1.4f.
+static const float kBaseVol = 1.8f;
 static const float kNearDist = 4.0f;
 static const float kFarDist = 45.0f;
 static const float kTrunkBack = 2.5f;
