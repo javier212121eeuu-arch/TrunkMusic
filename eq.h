@@ -371,7 +371,7 @@ static void DrawPowerButton()
     FillBox(cx - bw, cy - r * 0.95f, cx + bw, cy - r * 0.10f, col);
 }
 
-//static float LightLevel(float t)
+static float LightLevel(float t)
 {
     if (g_lightFx == 0) // Respirar: transicion lenta y suave.
         return 0.15f + 0.85f * (0.5f + 0.5f * sinf(t * 1.6f));
@@ -420,11 +420,7 @@ static void DrawPowerButton()
     if (s < 0.0f) s = 0.0f;
     if (s > 1.0f) s = 1.0f;
     return 0.15f + 0.85f * s;
-};
-    if (s > 1.0f) s = 1.0f;
-    return 0.15f + 0.85f * s;
 }
-
 static void DrawLightFrame()
 {
     float sx = (g_panel.r - g_panel.l) / kSkinW;
