@@ -449,8 +449,8 @@ static void RumbaCrear(float distancia)
 
     for (int i = 0; i < gente; i++)
     {
-        float lado = ((i % 4) - 1.5f) * 1.6f + (RAzar(60) - 30) * 0.01f;
-        float atras = 4.0f + (i / 4) * 1.7f + RAzar(50) * 0.01f;
+        float lado = ((i % 4) - 1.5f) * 2.0f + (RAzar(40) - 20) * 0.01f;
+        float atras = 4.8f + (i / 4) * 2.2f + RAzar(30) * 0.01f;
         float x = dp.x - f.x * atras + sx * lado;
         float y = dp.y - f.y * atras + sy * lado;
         float mira = atan2f(-(dp.x - x), dp.y - y);
