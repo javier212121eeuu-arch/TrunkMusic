@@ -526,11 +526,14 @@ static void PlayerThread()
 
 // Definida en speaker.h (parlante que late con el bajo).
 static void SpeakerTick();
+// Definida en rumba.h.
+static void RumbaTick();
 
 DECL_HOOKv(CTimer__Update)
 {
     CTimer__Update();
     SpeakerTick();
+    RumbaTick();
 
     if (++g_frame % 2 != 0)
         return;
@@ -678,6 +681,12 @@ static void OnUserResume()
 #include "speaker.h"
 // Ecualizador y radio oculta a pie.
 #include "eq.h"
+// Estilos de radio.
+#include "skins.h"
+// Puntos del mapa y revision de funciones.
+#include "eventos.h"
+// Rumba callejera.
+#include "rumba.h"
 
 ON_MOD_LOAD()
 {
@@ -685,6 +694,9 @@ ON_MOD_LOAD()
     LoadPanelSettings();
     HOOK(CTimer__Update, CTimer::Update);
     EqInstall(); // registra el dibujo y los toques
+    SkinsInstall();   // va DESPUES de EqInstall
+    EventosInstall();
+    RumbaInstall();
     Events::userPauseEvent += OnUserPause;
     Events::userResumeEvent += OnUserResume;
     Log("v0.10.1: cajuela, mas volumen, parlante.");
