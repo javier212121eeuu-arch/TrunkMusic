@@ -15,7 +15,7 @@ struct RPed
 {
     void* p; void* vt; int ref; int anim;
     bool mujer, borracho, pendiente;
-    int fallos;
+    int fallos, rol;       // rol = lo que quiere hacer (beber, bailar...)
     int copas, limite;
     long long animMs, estadoMs;
     float hx, hy, rumbo;   // lugar de origen y hacia donde mira
@@ -46,6 +46,7 @@ typedef int (*FnRBlockIdx)(const char*);
 typedef void* (*FnRBlock)(const char*);
 typedef void* (*FnRAnim)(const char*, const void*);
 typedef void* (*FnRBlend)(void*, void*, int, float);
+typedef void (*FnRIntOnly)(int);
 
 static FnRReq rReq;
 static FnRLoad rLoad;
@@ -63,6 +64,7 @@ static FnRBlockIdx rBlockIdx;
 static FnRBlock rBlock;
 static FnRAnim rAnim;
 static FnRBlend rBlend;
+static FnRIntOnly rAddRef;
 static uint8_t* rDia = nullptr;
 
 template <class T> static void RSym(T& f, const char* name)
@@ -98,6 +100,7 @@ static bool RumbaResolve()
     RSym(rBlock, "_ZN12CAnimManager17GetAnimationBlockEPKc");
     RSym(rAnim, "_ZN12CAnimManager12GetAnimationEPKcPK10CAnimBlock");
     RSym(rBlend, "_ZN12CAnimManager14BlendAnimationEP7RpClumpP19CAnimBlendHierarchyif");
+    RSym(rAddRef, "_ZN12CAnimManager15AddAnimBlockRefEi");
     rDia = (uint8_t*)FindGameSym("_ZN6CClock10CurrentDayE", "_ZN6CClock10CurrentDayE");
 
     ok = rReq && rLoad && rMakeCar && rAdd && rRemove;
@@ -117,7 +120,8 @@ static float RSuelo(float x, float y, float z)
 // ---------------- ANIMACIONES ----------------
 struct RAnimDef { const char* bloque; const char* nombre; };
 enum { A_BAILE0 = 0, A_BAILE_F, A_BAILE_M, A_BEBER_H, A_BEBER_M, A_FUMAR,
-       A_MIRAR, A_GRITAR, A_SALUDAR, A_COMER, A_BORRACHO, A_TOTAL };
+       A_MIRAR, A_GRITAR, A_SALUDAR, A_COMER, A_BORRACHO,
+       A_CHARLAR, A_MANOS, A_QUIETO, A_TOTAL };   // los ultimos 3: de repuesto (bloque PED)
 static const RAnimDef kRAnims[A_TOTAL] = {
     { "DANCING", "dance_loop" },       // 0 bailar
     { "DANCING", "DAN_Loop_A" },       // 1 bailar (ella)
@@ -130,7 +134,23 @@ static const RAnimDef kRAnims[A_TOTAL] = {
     { "ON_LOOKERS", "wave_loop" },     // 8 saludar
     { "FOOD", "EAT_Burger" },          // 9 comer
     { "PED", "WALK_drunk" },           // 10 caminar borracho
+    { "PED", "IDLE_chat" },            // 11 platicar (repuesto)
+    { "PED", "handsup" },              // 12 manos arriba + vaiven (repuesto de bailar)
+    { "PED", "idle_stance" },          // 13 parado (repuesto final)
 };
+
+// Si el bloque de animaciones no carga, usa algo parecido del bloque PED (siempre cargado).
+static int RRepuesto(int a)
+{
+    switch (a)
+    {
+        case A_BAILE0: case A_BAILE_F: case A_BAILE_M: return A_MANOS;
+        case A_BEBER_H: case A_BEBER_M: case A_FUMAR: case A_COMER: return A_CHARLAR;
+        case A_MIRAR: case A_GRITAR: case A_SALUDAR: return A_QUIETO;
+        case A_CHARLAR: case A_MANOS: return A_QUIETO;
+        default: return -1;
+    }
+}
 
 static void RDiag(int a, const char* txt, bool ok = false)
 {
@@ -142,7 +162,23 @@ static void RDiag(int a, const char* txt, bool ok = false)
     Log(std::string("RUMBA: anim ") + kRAnims[a].bloque + "/" + kRAnims[a].nombre + " -> " + txt);
 }
 
-// Los bloques de animaciones cargan "despues": si aun no estan, se reintenta pronto.
+// Datos del bloque en el log (una vez por bloque) para saber por que no carga.
+static void RDiagBloque(const char* nombre, int idx, void* block, const char* cuando)
+{
+    static std::string vistos;
+    std::string clave = std::string(nombre) + cuando + ";";
+    if (vistos.find(clave) != std::string::npos) return;
+    vistos += clave;
+    std::string hex;
+    if (block)
+    {
+        char t[8];
+        for (int i = 16; i < 40; i++) { snprintf(t, sizeof(t), "%02X ", ((uint8_t*)block)[i]); hex += t; }
+    }
+    Log(std::string("RUMBA: bloque ") + nombre + " idx=" + std::to_string(idx) +
+        " id=" + std::to_string(25575 + idx) + " " + cuando + " bytes[16..39]=" + hex);
+}
+
 static void RAnimar(RPed& r)
 {
     r.animMs = NowMs();
@@ -154,18 +190,35 @@ static void RAnimar(RPed& r)
     if (idx < 0) { RDiag(r.anim, "el bloque no existe"); return; }
 
     static int intentos[A_TOTAL] = {};
-    if (intentos[r.anim] < 4) { intentos[r.anim]++; RModelo(25575 + idx); } // archivo IFP
-
+    static bool conRef[A_TOTAL] = {};
     void* block = rBlock(d.bloque);
+    if (intentos[r.anim] < 4)
+    {
+        intentos[r.anim]++;
+        RDiagBloque(d.bloque, idx, block, "antes");
+        if (rAddRef && !conRef[r.anim]) { conRef[r.anim] = true; rAddRef(idx); } // que no lo descarguen
+        RModelo(25575 + idx); // archivo IFP
+        block = rBlock(d.bloque);
+        RDiagBloque(d.bloque, idx, block, "despues");
+    }
+
     void* clump = SpkRwObj(r.p);
     void* anim = (block && clump) ? rAnim(d.nombre, block) : nullptr;
     if (!anim)
     {
         RDiag(r.anim, !block ? "GetAnimationBlock devolvio 0"
                              : (!clump ? "el ped no tiene modelo 3D"
-                                       : "aun no carga (se reintenta)"));
-        if (++r.fallos < 25) r.pendiente = true; // reintento en 0.7 s
-        else { r.anim = -1; Log("RUMBA: animacion descartada tras 25 intentos"); }
+                                       : "no esta en el bloque / no cargo"));
+        if (++r.fallos >= 4)
+        {
+            int rep = RRepuesto(r.anim);
+            Log(std::string("RUMBA: ") + d.nombre + " no sirve, se usa repuesto " +
+                (rep >= 0 ? kRAnims[rep].nombre : "ninguno"));
+            r.anim = rep;
+            r.fallos = 0;
+            if (rep < 0) return;
+        }
+        r.pendiente = true; // reintento en 0.7 s
         return;
     }
     void* res = rBlend(clump, anim, 2, 4.0f); // 2 = en bucle
@@ -232,7 +285,7 @@ static void RumbaPed(int modelo, int tipo, float x, float y, float z, float mira
     if (rCreatedBy) rCreatedBy(p, 2); // que el juego no lo borre solo
 
     RPed r = {};
-    r.p = p; r.vt = *(void**)p; r.ref = rPedRef ? rPedRef(p) : 0; r.anim = anim;
+    r.p = p; r.vt = *(void**)p; r.ref = rPedRef ? rPedRef(p) : 0; r.anim = anim; r.rol = anim;
     r.mujer = mujer; r.borracho = false; r.copas = 0; r.limite = 3 + RAzar(4);
     r.hx = x; r.hy = y; r.rumbo = mira; r.estadoMs = NowMs();
     RPonerPed(r, x, y, z, mira);
@@ -419,6 +472,8 @@ static void RumbaPolicia()
     {
         r.borracho = false;
         r.anim = A_MIRAR + RAzar(2);
+        r.rol = r.anim;
+        r.fallos = 0;
         RAnimar(r);
     }
     Log("RUMBA: llego la policia.");
@@ -444,7 +499,7 @@ static void RumbaGente(long long now, float dt)
             continue;
         }
 
-        bool bebe = (r.anim == A_BEBER_H || r.anim == A_BEBER_M);
+        bool bebe = (r.rol == A_BEBER_H || r.rol == A_BEBER_M) && !r.borracho;
         if (bebe && now - r.animMs > 3000)
         {
             r.copas++;
@@ -464,7 +519,8 @@ static void RumbaGente(long long now, float dt)
                 r.borracho = false;
                 r.copas = 0;
                 r.limite = 3 + RAzar(4);
-                r.anim = r.mujer ? A_BEBER_M : A_BEBER_H;
+                r.anim = r.rol;
+                r.fallos = 0;
                 RAnimar(r);
                 continue;
             }
@@ -480,9 +536,15 @@ static void RumbaGente(long long now, float dt)
             RPonerPed(r, x, y, RSuelo(x, y, s[2]), r.rumbo);
             if (now - r.animMs > 6000) RAnimar(r);
         }
-        else if (now - r.animMs > 3000)
+        else
         {
-            RAnimar(r);
+            if (now - r.animMs > 3000) RAnimar(r);
+            if (r.anim == A_MANOS) // "baila": se mece de lado a lado
+            {
+                float* s = (float*)((char*)r.p + 8);
+                float giro = r.rumbo + 0.7f * sinf(now * 0.0045f + (float)(r.ref % 7));
+                RPonerPed(r, s[0], s[1], s[2], giro);
+            }
         }
     }
 }
@@ -618,5 +680,5 @@ static void RumbaInstall()
 {
     Events::drawHudEvent += RumbaOnDraw;
     Events::touchScreenEvent += RumbaOnTouch;
-    Log("RUMBA: v3 lista.");
+    Log("RUMBA: v3.3 lista.");
 }
