@@ -13,9 +13,9 @@
 // ---------------- DATOS ----------------
 static std::atomic<float> g_tone[3];          // dB: bajo, medio, agudo
 static const float kToneMax = 15.0f;          // de -15 a +15
-static const float kExtraGain = 4.0f;         // mas nivel de salida para modo SPL
-static const float kBassBoost = 5.0f;         // graves fuertes
-static const float kSubBoost = 3.8f;          // subgrave profundo
+static const float kExtraGain = 4.4f;         // pequeno aumento adicional de musica
+static const float kBassBoost = 5.5f;         // un poco mas de golpe de graves
+static const float kSubBoost = 4.2f;          // un poco mas de subgrave profundo
 static const float kTrebleBoost = 1.8f;       // conserva ataque y detalle
 static const float kVoiceBoost = 2.6f;        // evita que la musica pierda presencia
 static const float kHarmDrive = 2.8f;         // armonicos mas notorios del bajo
