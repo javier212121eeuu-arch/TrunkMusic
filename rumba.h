@@ -106,7 +106,10 @@ static bool RumbaResolve()
     RSym(rAddRef, "_ZN12CAnimManager15AddAnimBlockRefEi");
     rDia = (uint8_t*)FindGameSym("_ZN6CClock10CurrentDayE", "_ZN6CClock10CurrentDayE");
 
-    ok = rReq && rLoad && rMakeCar && rAdd && rRemove;
+    // Rumba crea y destruye entidades. Sin referencias de pool y limpieza de referencias
+    // del mundo no es seguro liberar peds/vehiculos: se desactiva en vez de arriesgar un crash.
+    ok = rReq && rLoad && rMakeCar && rAdd && rRemove && rRefs &&
+         rVehRef && rVehFrom && rPedRef && rPedFrom;
     return ok;
 }
 
@@ -260,8 +263,10 @@ static bool RCarVivo(const RCar& r)
 
 static void RBorrar(void* e)
 {
+    // La resolución estricta garantiza ambas funciones antes de permitir Rumba.
+    if (!e || !rRemove || !rRefs) return;
     rRemove(e);
-    if (rRefs) rRefs(e);
+    rRefs(e);
     (*(void (***)(void*))e)[1](e); // destructor que libera la memoria
 }
 
@@ -754,7 +759,12 @@ static void RumbaOnTouch(int action, int finger, int x, int y)
 
 static void RumbaInstall()
 {
+    if (!RumbaResolve())
+    {
+        Log("RUMBA: desactivada por seguridad; faltan funciones para validar y limpiar entidades.");
+        return;
+    }
     Events::drawHudEvent += RumbaOnDraw;
     Events::touchScreenEvent += RumbaOnTouch;
-    Log("RUMBA: v3.3 lista.");
+    Log("RUMBA: v3.3 lista (limpieza de entidades verificada).");
 }
