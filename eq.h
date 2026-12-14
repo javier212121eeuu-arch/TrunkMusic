@@ -30,7 +30,7 @@ static std::atomic<bool> g_reverbOn{false};
 static bool (*g_btnHook)() = nullptr;
 
 // ---------------- CAJUELA ----------------
-static const float kClosedGain = 0.70f;       // volumen con cajuela cerrada (1.0 = igual que abierta)
+static const float kClosedGain = 0.80f;       // 80% con cajuela cerrada; 100% al abrirla
 static const float kClosedCutoff = 2200.0f;   // Hz: con cajuela cerrada se oyen solo los graves/medios
 static const int   kTrunkDoor = 1;            // 1 = cajuela (BOOT)
 
