@@ -12,7 +12,7 @@ Mod para Android/AndroidModLoader centrado en la radio por vehículo, reproducci
 
 ## Funciones principales
 
-- Reproductor de música por vehículo y control de reproducción.
+- Reproductor de música por vehículo y control de reproducción (MP3, WAV, FLAC y OGG).
 - Audio espacial por distancia y panoramización.
 - Ecualizador de tres bandas con procesamiento adicional.
 - Indicador de espectro de doce bandas.
@@ -44,5 +44,7 @@ Las mejoras se desarrollan en ramas separadas y deben pasar la compilación y re
 
 - No elimines módulos incluidos por `main.cpp` o por otros encabezados sin comprobar todas sus referencias.
 - Mantén las operaciones de audio fuera del hilo de dibujo.
+- El callback del ecualizador procesa el buffer de salida sin crear un `std::vector` temporal por bloque de audio.
+- Si `Music` está vacía al iniciar, el reproductor vuelve a buscar canciones periódicamente en lugar de cerrar su hilo.
 - Evita asignaciones dinámicas, bloqueos y trabajo pesado dentro de callbacks de renderizado.
 - Registra fallos de inicialización y comprueba las funciones del juego antes de invocarlas.
