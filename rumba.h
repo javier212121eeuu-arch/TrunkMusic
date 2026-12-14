@@ -120,39 +120,55 @@ static float RSuelo(float x, float y, float z)
     return fabsf(g - z) < 4.0f ? g + 1.0f : z;
 }
 
-// ---------------- ANIMACIONES ----------------
+// Para peatones usamos el nivel del suelo casi exacto: el +1 m anterior
+// los dejaba flotando y podia deformar la colocacion de las animaciones.
+static float RPedSuelo(float x, float y, float z)
+{
+    if (!rGround) return z;
+    float g = rGround(x, y);
+    return fabsf(g - z) < 4.0f ? g + 0.05f : z;
+}
+
+// ---------------- ANIMACIONES NATIVAS DE GTA SA ----------------
 struct RAnimDef { const char* bloque; const char* nombre; };
-enum { A_BAILE0 = 0, A_BAILE_F, A_BAILE_M, A_BEBER_H, A_BEBER_M, A_FUMAR,
-       A_MIRAR, A_GRITAR, A_SALUDAR, A_COMER, A_BORRACHO,
-       A_CHARLAR, A_MANOS, A_QUIETO, A_CAMINAR_H, A_CAMINAR_M, A_TOTAL };   // los ultimos 3: de repuesto (bloque PED)
+enum {
+    A_BAILE0 = 0, A_BAILE_F, A_BAILE_M, A_BAILE_M2, A_BAILE_M3, A_BAILE_M4,
+    A_BEBER_H, A_BEBER_M, A_FUMAR, A_MIRAR, A_GRITAR, A_SALUDAR, A_COMER,
+    A_BORRACHO, A_CHARLAR, A_QUIETO, A_CAMINAR_H, A_CAMINAR_M, A_TOTAL
+};
 static const RAnimDef kRAnims[A_TOTAL] = {
-    { "DANCING", "dance_loop" },       // 0 bailar
-    { "DANCING", "DAN_Loop_A" },       // 1 bailar (ella)
-    { "DANCING", "DNCE_M_A" },         // 2 bailar (el)
-    { "BAR", "dnk_stndM_loop" },       // 3 beber (hombre)
-    { "BAR", "dnk_stndF_loop" },       // 4 beber (mujer)
-    { "SMOKING", "M_smkstnd_loop" },   // 5 fumar (SOLO hombres)
-    { "ON_LOOKERS", "lkaround_loop" }, // 6 mirar
-    { "ON_LOOKERS", "shout_loop" },    // 7 gritar
-    { "ON_LOOKERS", "wave_loop" },     // 8 saludar
-    { "FOOD", "EAT_Burger" },          // 9 comer
-    { "PED", "WALK_drunk" },           // 10 caminar borracho
-    { "PED", "IDLE_chat" },            // 11 platicar (repuesto)
-    { "PED", "handsup" },              // 12 manos arriba + vaiven (repuesto de bailar)
-    { "PED", "idle_stance" },          // 13 parado (repuesto final)
-    { "PED", "WALK_civi" },            // 14 caminar (hombre)
-    { "PED", "woman_walknorm" },       // 15 caminar (mujer)
+    { "DANCING", "dance_loop" },       // baile general
+    { "DANCING", "DAN_Loop_A" },       // baile femenino / suave
+    { "DANCING", "dnce_M_a" },         // baile masculino A
+    { "DANCING", "dnce_M_b" },         // baile masculino B
+    { "DANCING", "dnce_M_c" },         // baile masculino C
+    { "DANCING", "dnce_M_d" },         // baile masculino D
+    { "BAR", "dnk_stndM_loop" },
+    { "BAR", "dnk_stndF_loop" },
+    { "SMOKING", "M_smkstnd_loop" },
+    { "ON_LOOKERS", "lkaround_loop" },
+    { "ON_LOOKERS", "shout_loop" },
+    { "ON_LOOKERS", "wave_loop" },
+    { "FOOD", "EAT_Burger" },
+    { "PED", "WALK_drunk" },
+    { "PED", "IDLE_chat" },
+    { "PED", "idle_stance" },
+    { "PED", "WALK_civi" },
+    { "PED", "woman_walknorm" },
 };
 
-// Si el bloque de animaciones no carga, usa algo parecido del bloque PED (siempre cargado).
+// Si no carga una animacion de baile, no se sustituye por "handsup":
+// eso hacia que los personajes parecieran doblados o con los brazos levantados.
 static int RRepuesto(int a)
 {
     switch (a)
     {
-        case A_BAILE0: case A_BAILE_F: case A_BAILE_M: return A_MANOS;
+        case A_BAILE0: case A_BAILE_F: case A_BAILE_M:
+        case A_BAILE_M2: case A_BAILE_M3: case A_BAILE_M4:
+            return -1;
         case A_BEBER_H: case A_BEBER_M: case A_FUMAR: case A_COMER: return A_CHARLAR;
         case A_MIRAR: case A_GRITAR: case A_SALUDAR: return A_QUIETO;
-        case A_CHARLAR: case A_MANOS: case A_CAMINAR_H: case A_CAMINAR_M: return A_QUIETO;
+        case A_CHARLAR: case A_CAMINAR_H: case A_CAMINAR_M: return A_QUIETO;
         default: return -1;
     }
 }
@@ -240,7 +256,11 @@ static int RElegirAnim(bool mujer, int tipo)
     else                          { pBeber = 25; pBailar = 35; pExtra = 45; }
     int d = RAzar(100);
     if (d < pBeber) return mujer ? A_BEBER_M : A_BEBER_H;
-    if (d < pBailar) return mujer ? A_BAILE_F : (RAzar(2) ? A_BAILE0 : A_BAILE_M);
+    if (d < pBailar)
+    {
+        if (mujer) return RAzar(2) ? A_BAILE0 : A_BAILE_F;
+        return A_BAILE_M + RAzar(5);
+    }
     if (d < pExtra) return mujer ? A_COMER : (RAzar(4) ? A_FUMAR : A_COMER);
     return A_MIRAR + RAzar(3); // mirar, gritar o saludar
 }
@@ -437,7 +457,7 @@ static void RumbaCrear(float distancia)
         bool mujer = RAzar(100) < 45;
         int modelo = playa ? (mujer ? kPlayaM[RAzar(3)] : kPlayaH[RAzar(2)])
                            : (mujer ? kCalleM[RAzar(4)] : kCalleH[RAzar(5)]);
-        RumbaPed(modelo, mujer ? 5 : 4, x, y, RSuelo(x, y, dp.z), mira,
+        RumbaPed(modelo, mujer ? 5 : 4, x, y, RPedSuelo(x, y, dp.z), mira,
                  RElegirAnim(mujer, tipo), mujer);
     }
 
@@ -570,7 +590,7 @@ static void RumbaGente(long long now, float dt)
             r.rumbo += dif;
             x += -sinf(r.rumbo) * 0.7f * dt;
             y += cosf(r.rumbo) * 0.7f * dt;
-            RPonerPed(r, x, y, RSuelo(x, y, s[2]), r.rumbo);
+            RPonerPed(r, x, y, RPedSuelo(x, y, s[2]), r.rumbo);
             if (now - r.animMs > 6000) RAnimar(r);
         }
         else if (r.camina)
@@ -591,20 +611,16 @@ static void RumbaGente(long long now, float dt)
             else
             {
                 RGirar(r, atan2f(-dx, dy), dt);
-                RPonerPed(r, nx, ny, RSuelo(nx, ny, s[2]), r.rumbo);
+                RPonerPed(r, nx, ny, RPedSuelo(nx, ny, s[2]), r.rumbo);
                 if (now - r.animMs > 4000) RAnimar(r);
             }
         }
         else
         {
-            if (now - r.animMs > 3000) RAnimar(r);
-            if (r.anim == A_MANOS) // "baila": se mece de lado a lado
-            {
-                float* s = (float*)((char*)r.p + 8);
-                float giro = r.rumbo + 0.7f * sinf(now * 0.0045f + (float)(r.ref % 7));
-                RPonerPed(r, s[0], s[1], s[2], giro);
-            }
-            else if (r.anim >= 0 && now > r.proxMs && r.rol != A_BAILE0 && r.rol != A_BAILE_F && r.rol != A_BAILE_M)
+            // Las animaciones nativas de baile son ciclos: no reiniciarlas cada
+            // 3 segundos evita tirones, poses cortadas y cuerpos que se doblan.
+            if (r.anim >= 0 && now > r.proxMs &&
+                !(r.rol >= A_BAILE0 && r.rol <= A_BAILE_M4))
             {
                 r.proxMs = now + 3000 + RAzar(5000);
                 for (int k = 0; k < 6; k++) // busca un punto libre cerca de donde estaba
