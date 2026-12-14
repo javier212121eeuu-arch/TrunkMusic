@@ -597,7 +597,7 @@ static void EqFindDoorFn()
 // La musica sigue a cada carro y se ajusta segun la cajuela.
 static void EqFollowCars()
 {
-    static int logCnt = 0;
+    static float lastDoorLog = -1.0f;
 
     if (!g_doorTried) EqFindDoorFn();
 
@@ -633,9 +633,11 @@ static void EqFollowCars()
 
         t->tap.trunkOpen.store(open);
 
-        if (t == (g_active ? g_active : g_lastActive) && ++logCnt >= 120)
+        // Solo registrar cambios reales de apertura; evita escribir al disco cada 2 s.
+        if (t == (g_active ? g_active : g_lastActive) &&
+            (lastDoorLog < 0.0f || fabsf(raw - lastDoorLog) >= 0.10f))
         {
-            logCnt = 0;
+            lastDoorLog = raw;
             char b[100];
             snprintf(b, sizeof(b), "CAJUELA: apertura=%.2f", raw);
             Log(b);
