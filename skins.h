@@ -1152,7 +1152,8 @@ static void SkinsOnDraw()
 
     float t = (float)(NowMs() % 3600000LL) / 1000.0f;
 
-    float bass = g_spkBass;
+    // La animacion responde al audio analizado por el reproductor, sin parlantes externos.
+    float bass = (g_eq[0].load() + g_eq[1].load() + g_eq[2].load()) / 3.0f;
     if (!std::isfinite(bass) || bass < 0.0f) bass = 0.0f;
     if (bass > 1.0f) bass = 1.0f;
 
