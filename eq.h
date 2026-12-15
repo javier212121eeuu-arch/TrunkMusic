@@ -29,15 +29,6 @@ static std::atomic<bool> g_reverbOn{false};
 // Un estilo puede mover los botones: pone g_btn y devuelve true.
 static bool (*g_btnHook)() = nullptr;
 
-// ---------------- CAJUELA ----------------
-static const float kClosedGain = 0.80f;       // 80% con cajuela cerrada; 100% al abrirla
-static const float kClosedCutoff = 2200.0f;   // Hz: con cajuela cerrada se oyen solo los graves/medios
-static const int   kTrunkDoor = 1;            // 1 = cajuela (BOOT)
-
-typedef float (*FnDoorRatio)(void*, unsigned int);
-static FnDoorRatio g_doorRatio = nullptr;
-static bool        g_doorTried = false;
-
 // ---------------- BOTON DE ENCENDIDO Y LUZ ----------------
 // Posicion del boton en coordenadas de tu PNG (1080 x 280).
 // Para moverlo, cambia estos tres numeros.
@@ -67,8 +58,6 @@ struct ToneSlot
     float bl[2][2];    // filtro que saca el bajo para crear armonicos
     float bassCompLp[2]; // separacion de graves para compresion dinamica
     float bassEnv[2];    // envolvente del grave para controlar golpes
-    float lp[2];       // filtro de cajuela cerrada
-    float openS;       // apertura suavizada (0 cerrada, 1 abierta)
     float lim;         // ganancia del limitador
     float reverb[2][8192];
     int reverbPos;
@@ -172,16 +161,8 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
     float aB = 1.0f - expf(-6.2831853f * 130.0f / g_engSr);
     float hmix = kHarmMix * (1.0f + fmaxf(0.0f, g_tone[0].load()) / kToneMax);
 
-    // Cajuela: apertura de ESTE carro (la calcula EqFollowCars).
-    TapNode* tn = (TapNode*)node;
-    float openT = tn->trunkOpen.load();
-    s->openS += 0.08f * (openT - s->openS);
-    float op = s->openS;
-
-    float trunkGain = kClosedGain + (1.0f - kClosedGain) * op;
-    float cutoff = kClosedCutoff + (20000.0f - kClosedCutoff) * op * op;
-    bool useLp = op < 0.97f;
-    float lpA = 1.0f - expf(-6.2831853f * cutoff / g_engSr);
+    // Sin efectos de cajuela: el ecualizador procesa toda la señal.
+    const bool useLp = false;
     const float limiterAttack = 1.0f - expf(-1.0f / (0.003f * g_engSr));
     const float limiterRelease = 1.0f - expf(-1.0f / (0.080f * g_engSr));
 
@@ -227,13 +208,7 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
             }
             x += bass * (bassGain - 1.0f);
 
-            if (useLp)
-            {
-                s->lp[k] += lpA * (x - s->lp[k]);
-                x = s->lp[k];
-            }
-            else
-                s->lp[k] = x;
+            s->lp[k] = x;
 
             // Reverberacion ligera por retardo; no altera el audio si esta apagada.
             int delay = (int)(g_engSr * 0.13f);
@@ -257,7 +232,7 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
         s->lim += (targetLim - s->lim) * limCoef;
 
         for (ma_uint32 k = 0; k < ch && k < 2; k++)
-            tmp[i * ch + k] = ToneClip(v[k] * s->lim) * trunkGain;
+            tmp[i * ch + k] = ToneClip(v[k] * s->lim);
         s->reverbPos = (s->reverbPos + 1) & 8191;
     }
 
@@ -500,163 +475,8 @@ static void DrawLightFrame()
     }
 }
 
-typedef bool (*FnDoorBool)(void*, unsigned int);
-static FnDoorBool g_doorClosed = nullptr;
-
-// Diagnostico: lista en el log los simbolos del juego que tienen "Door" en el nombre.
-static void EqScanSymbols()
-{
-    char line[600], path[400] = "";
-    FILE* m = fopen("/proc/self/maps", "r");
-    if (m)
-    {
-        while (fgets(line, sizeof(line), m))
-        {
-            char* p = strstr(line, "libGTASA.so");
-            if (p)
-            {
-                char* s = strchr(line, '/');
-                if (s) { strncpy(path, s, sizeof(path) - 1); char* nl = strchr(path, '\n'); if (nl) *nl = 0; }
-                break;
-            }
-        }
-        fclose(m);
-    }
-
-    if (!path[0]) { Log("SIM: no encontre la ruta de libGTASA.so"); return; }
-    Log(std::string("SIM: leyendo ") + path);
-
-    FILE* f = fopen(path, "rb");
-    if (!f) { Log("SIM: no se pudo abrir la libreria"); return; }
-
-    std::set<std::string> seen;
-    std::vector<char> buf(1 << 20);
-    std::string carry;
-    size_t total = 0;
-
-    while (seen.size() < 150 && total < (size_t)200 << 20)
-    {
-        size_t n = fread(buf.data(), 1, buf.size(), f);
-        if (n == 0) break;
-        total += n;
-
-        std::string chunk = carry + std::string(buf.data(), n);
-        size_t pos = 0;
-        while ((pos = chunk.find("Door", pos)) != std::string::npos && seen.size() < 150)
-        {
-            size_t a = pos;
-            while (a > 0 && (isalnum((unsigned char)chunk[a - 1]) || chunk[a - 1] == '_')) a--;
-            size_t b = pos;
-            while (b < chunk.size() && (isalnum((unsigned char)chunk[b]) || chunk[b] == '_')) b++;
-            if (b < chunk.size() && chunk.compare(a, 2, "_Z") == 0 && b - a < 120)
-                seen.insert(chunk.substr(a, b - a));
-            pos = b;
-        }
-        carry = chunk.size() > 200 ? chunk.substr(chunk.size() - 200) : chunk;
-    }
-    fclose(f);
-
-    for (auto& s : seen) Log("SIM: " + s);
-    Log("SIM: fin de lista.");
-}
-
-// Busca la funcion del juego que dice cuanto esta abierta una puerta (0 a 1).
-static void EqFindDoorFn()
-{
-    g_doorTried = true;
-
-    static const char* names[] = {
-        "_ZN11CAutomobile23GetDooorAngleOpenRatioEj",
-        "_ZNK11CAutomobile23GetDooorAngleOpenRatioEj",
-        "_ZN8CVehicle23GetDooorAngleOpenRatioEj",
-        "_ZNK8CVehicle23GetDooorAngleOpenRatioEj",
-        "_ZN11CAutomobile23GetDooorAngleOpenRatioE6eDoors",
-        "_ZNK11CAutomobile23GetDooorAngleOpenRatioE6eDoors",
-        "_ZN8CVehicle23GetDooorAngleOpenRatioE6eDoors",
-        "_ZNK8CVehicle23GetDooorAngleOpenRatioE6eDoors",
-    };
-
-    for (const char* n : names)
-    {
-        g_doorRatio = (FnDoorRatio)FindGameSym(n, "CAutomobile_GetDooorAngleOpenRatio");
-        if (g_doorRatio) { Log(std::string("CAJUELA: usando ") + n); break; }
-    }
-
-    if (!g_doorRatio)
-    {
-        static const char* n2[] = {
-            "_ZN8CVehicle12IsDoorClosedE6eDoors", "_ZNK8CVehicle12IsDoorClosedE6eDoors",
-            "_ZN8CVehicle12IsDoorClosedEj", "_ZNK8CVehicle12IsDoorClosedEj",
-            "_ZN8CVehicle13IsDoorClosedUEj", "_ZN8CVehicle12IsDoorClosedUEj",
-        };
-        for (const char* n : n2)
-        {
-            g_doorClosed = (FnDoorBool)FindGameSym(n, "CVehicle_IsDoorClosed");
-            if (g_doorClosed) { Log(std::string("CAJUELA: usando ") + n); break; }
-        }
-    }
-
-    if (!g_doorRatio && !g_doorClosed)
-    {
-        Log("CAJUELA: NO se encontro ninguna funcion de puerta (sonido siempre fuerte). Buscando simbolos...");
-        EqScanSymbols();
-    }
-}
-
-// La musica sigue a cada carro y se ajusta segun la cajuela.
-static void EqFollowCars()
-{
-    static int logCnt = 0;
-
-    if (!g_doorTried) EqFindDoorFn();
-
-    std::lock_guard<std::mutex> lk(g_mtx);
-
-    for (Track* t : g_tracks)
-    {
-        if (t->dead || !t->veh) continue;
-
-        CPlaceable* plc = reinterpret_cast<CPlaceable*>(t->veh);
-        CVector vp = plc->GetPosition();
-        CVector fw = plc->GetForward();
-
-        t->x = vp.x - fw.x * kTrunkBack;
-        t->y = vp.y - fw.y * kTrunkBack;
-        t->z = vp.z - fw.z * kTrunkBack;
-
-        float open = 1.0f;   // sin funcion: siempre fuerte
-        float raw = 1.0f;
-
-        if (g_doorClosed && !g_doorRatio)
-        {
-            raw = g_doorClosed(t->veh, (unsigned int)kTrunkDoor) ? 0.0f : 1.0f;
-            open = raw;
-        }
-        else if (g_doorRatio)
-        {
-            raw = g_doorRatio(t->veh, (unsigned int)kTrunkDoor);
-            if (!(raw >= 0.0f)) raw = 0.0f;           // por si sale NaN
-            open = raw * 1.5f;                        // medio abierta ya suena fuerte
-            if (open > 1.0f) open = 1.0f;
-        }
-
-        t->tap.trunkOpen.store(open);
-
-        if (t == (g_active ? g_active : g_lastActive) && ++logCnt >= 120)
-        {
-            logCnt = 0;
-            char b[100];
-            snprintf(b, sizeof(b), "CAJUELA: apertura=%.2f", raw);
-            Log(b);
-        }
-    }
-}
-
 static void EqOnDraw()
 {
-    if (!g_gamePaused.load())
-        EqFollowCars();
-
     // A pie no se ve ni la radio ni el ecualizador; la musica sigue sonando.
     if (!g_inVeh.load() || !RadioVisible())
         return;
