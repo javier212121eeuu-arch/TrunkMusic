@@ -12,6 +12,7 @@
 
 // ---------------- DATOS ----------------
 static std::atomic<float> g_tone[3];          // dB: bajo, medio, agudo
+static std::atomic<float> g_visualBass{0.0f}; // nivel de graves para animaciones del reproductor
 static const float kToneMax = 15.0f;          // de -15 a +15
 static const float kExtraGain = 4.4f;         // pequeno aumento adicional de musica
 static const float kBassBoost = 5.5f;         // un poco mas de golpe de graves
@@ -166,6 +167,7 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
     const float limiterAttack = 1.0f - expf(-1.0f / (0.003f * g_engSr));
     const float limiterRelease = 1.0f - expf(-1.0f / (0.080f * g_engSr));
 
+    float visualBass = 0.0f;
     for (ma_uint32 i = 0; i < frames; i++)
     {
         float v[2] = { 0.0f, 0.0f };
@@ -194,6 +196,7 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
             s->bassCompLp[k] += bassA * (x - s->bassCompLp[k]);
             float bass = s->bassCompLp[k];
             float absBass = fabsf(bass);
+            if (absBass > visualBass) visualBass = absBass;
             const float attack = 1.0f - expf(-1.0f / (0.008f * g_engSr));
             const float releaseBass = 1.0f - expf(-1.0f / (0.150f * g_engSr));
             float envCoef = (absBass > s->bassEnv[k]) ? attack : releaseBass;
@@ -236,6 +239,7 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
         s->reverbPos = (s->reverbPos + 1) & 8191;
     }
 
+    g_visualBass.store(fminf(1.0f, visualBass * 1.8f), std::memory_order_relaxed);
     const float* filtered[1] = { tmp.data() };
     TapProcess(node, filtered, inCount, out, outCount);
 }
