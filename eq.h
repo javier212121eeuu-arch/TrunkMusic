@@ -129,7 +129,6 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
         nextSlot = (nextSlot + 1) % 32;
         memset(s, 0, sizeof(*s));
         s->node = (void*)node;
-        s->openS = 1.0f;
         s->lim = 1.0f;
     }
 
@@ -211,7 +210,6 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
             }
             x += bass * (bassGain - 1.0f);
 
-            s->lp[k] = x;
 
             // Reverberacion ligera por retardo; no altera el audio si esta apagada.
             int delay = (int)(g_engSr * 0.13f);
