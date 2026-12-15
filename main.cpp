@@ -254,54 +254,6 @@ static void ResumeTrack(Track* t)
     t->paused = false;
 }
 
-// ===================== RUMBA CALLEJERA =====================
-static const float kRumbaVolMin = 0.10f;
-static const float kRumbaVolMax = 0.65f;
-
-// Pone música a un carro estacionado del evento.
-// Llamar solo desde el hilo del juego y sin tener g_mtx tomado.
-static void RumbaAddCar(CVehicle* veh)
-{
-    if (!veh) return;
-
-    static std::mt19937 rng(std::random_device{}());
-    std::uniform_real_distribution<float> vol(kRumbaVolMin, kRumbaVolMax);
-
-    CPlaceable* plc = reinterpret_cast<CPlaceable*>(veh);
-    CVector p = plc->GetPosition();
-    CVector f = plc->GetForward();
-
-    std::lock_guard<std::mutex> lk(g_mtx);
-    for (Track* x : g_tracks)
-        if (x->veh == (void*)veh) return;
-
-    Track* t = new Track();
-    t->veh = (void*)veh;
-    t->paused = false;     // arranca sonando
-    t->userVol = vol(rng); // independiente de tu carro
-    t->x = p.x - f.x * kTrunkBack;
-    t->y = p.y - f.y * kTrunkBack;
-    t->z = p.z - f.z * kTrunkBack;
-    g_tracks.push_back(t);
-}
-
-// Apaga la música. Llamar ANTES de que el juego borre el carro.
-static void RumbaRemoveCar(CVehicle* veh)
-{
-    if (!veh) return;
-
-    std::lock_guard<std::mutex> lk(g_mtx);
-    for (Track* x : g_tracks)
-    {
-        if (x->veh == (void*)veh)
-        {
-            x->dead = true;
-            x->veh = nullptr;
-        }
-    }
-}
-// ===========================================================
-
 static void PlayerThread()
 {
     std::this_thread::sleep_for(std::chrono::seconds(5));
@@ -524,16 +476,9 @@ static void PlayerThread()
     }
 }
 
-// Definida en speaker.h (parlante que late con el bajo).
-static void SpeakerTick();
-// Definida en rumba.h.
-static void RumbaTick();
-
 DECL_HOOKv(CTimer__Update)
 {
     CTimer__Update();
-    SpeakerTick();
-    RumbaTick();
 
     if (++g_frame % 2 != 0)
         return;
@@ -680,16 +625,10 @@ static void OnUserResume()
 
 // Panel flotante.
 #include "radio.h"
-// Parlante que late con el bajo.
-#include "speaker.h"
 // Ecualizador y radio oculta a pie.
 #include "eq.h"
 // Estilos de radio.
 #include "skins.h"
-// Puntos del mapa y revision de funciones.
-#include "eventos.h"
-// Rumba callejera.
-#include "rumba.h"
 
 ON_MOD_LOAD()
 {
@@ -698,10 +637,8 @@ ON_MOD_LOAD()
     HOOK(CTimer__Update, CTimer::Update);
     EqInstall(); // registra el dibujo y los toques
     SkinsInstall();   // va DESPUES de EqInstall
-    EventosInstall();
-    RumbaInstall();
     Events::userPauseEvent += OnUserPause;
     Events::userResumeEvent += OnUserResume;
-    Log("v0.10.1: cajuela, mas volumen, parlante.");
+    Log("TrunkMusic: reproductor, ecualizador y radio.");
     std::thread(PlayerThread).detach();
 }
