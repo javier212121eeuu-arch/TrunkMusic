@@ -203,7 +203,9 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
             s->bassCompLp[k] += bassA * (x - s->bassCompLp[k]);
             float bass = s->bassCompLp[k];
             float absBass = fabsf(bass);
-            if (absBass > visualBass) visualBass = absBass;
+            // Publicar la envolvente attack/release ya calculada, no el pico
+            // instantaneo de cada muestra (que hacia temblar la animacion).
+            if (s->bassEnv[k] > visualBass) visualBass = s->bassEnv[k];
             const float attack = 1.0f - expf(-1.0f / (0.008f * g_engSr));
             const float releaseBass = 1.0f - expf(-1.0f / (0.150f * g_engSr));
             float envCoef = (absBass > s->bassEnv[k]) ? attack : releaseBass;
@@ -245,7 +247,7 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
         s->reverbPos = (s->reverbPos + 1) & 8191;
     }
 
-    g_visualBass.store(fminf(1.0f, visualBass * 1.8f), std::memory_order_relaxed);
+    g_visualBass.store(fminf(1.0f, visualBass * 2.4f), std::memory_order_relaxed);
     const float* filtered[1] = { tmp.data() };
     TapProcess(node, filtered, inCount, out, outCount);
 }
