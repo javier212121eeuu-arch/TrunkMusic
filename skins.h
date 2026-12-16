@@ -223,8 +223,14 @@ static bool SkLoadTex(int idx)
 
         if (!LoadPngRGBA(path, px, w, h))
         {
-            Log(std::string("SKINS: no se pudo leer ") + kSkFiles[idx]);
-            return false;
+            // Tercer intento: nombre real de la carpeta usada en Android (con guion bajo).
+            snprintf(path, sizeof(path), "%s/TrunkMusic_imagenes/%s", kBaseDir, kSkFiles[idx]);
+            if (!LoadPngRGBA(path, px, w, h))
+            {
+                Log(std::string("SKINS: no se pudo leer ") + kSkFiles[idx] +
+                    " (rutas raiz, TrunkMusic imagenes y TrunkMusic_imagenes)");
+                return false;
+            }
         }
     }
 
