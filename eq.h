@@ -13,6 +13,14 @@
 // ---------------- DATOS ----------------
 static std::atomic<float> g_tone[3];          // dB: bajo, medio, agudo
 static std::atomic<float> g_visualBass{0.0f}; // nivel de graves para animaciones del reproductor
+
+// Puente ABI estable para mods externos como Bass Music.
+// Solo expone una lectura atomica; no modifica el audio ni los controles.
+extern "C" __attribute__((visibility("default")))
+float TrunkMusic_GetVisualBass()
+{
+    return g_visualBass.load(std::memory_order_relaxed);
+}
 static const float kToneMax = 15.0f;          // de -15 a +15
 static const float kExtraGain = 4.4f;         // pequeno aumento adicional de musica
 static const float kBassBoost = 5.5f;         // un poco mas de golpe de graves
