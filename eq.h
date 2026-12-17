@@ -203,13 +203,13 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
             s->bassCompLp[k] += bassA * (x - s->bassCompLp[k]);
             float bass = s->bassCompLp[k];
             float absBass = fabsf(bass);
-            // Publicar la envolvente attack/release ya calculada, no el pico
-            // instantaneo de cada muestra (que hacia temblar la animacion).
-            if (s->bassEnv[k] > visualBass) visualBass = s->bassEnv[k];
+            // Envolvente attack/release para detectar golpes, no la muestra
+            // instantanea. Se publica despues de actualizarla mas abajo.
             const float attack = 1.0f - expf(-1.0f / (0.008f * g_engSr));
             const float releaseBass = 1.0f - expf(-1.0f / (0.150f * g_engSr));
             float envCoef = (absBass > s->bassEnv[k]) ? attack : releaseBass;
             s->bassEnv[k] += envCoef * (absBass - s->bassEnv[k]);
+            if (s->bassEnv[k] > visualBass) visualBass = s->bassEnv[k];
             float bassGain = 1.0f;
             const float threshold = 0.28f;
             if (s->bassEnv[k] > threshold)
@@ -249,7 +249,9 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
 
     // Pico con retencion suave: evita que Bass Music pierda golpes entre
     // dos lecturas del hilo principal del juego.
-    const float bassTarget = fminf(1.0f, visualBass * 2.4f);
+    // Compresion suave de escala: conserva diferencias entre golpes
+    // moderados y fuertes, sin pegar la señal visual al techo tan pronto.
+    const float bassTarget = 1.0f - expf(-fmaxf(0.0f, visualBass) * 1.6f);
     static float visualBassEnvelope = 0.0f;
     const float bassTau = (bassTarget > visualBassEnvelope) ? 0.012f : 0.115f;
     const float bassDt = (g_engSr > 0.0f)
