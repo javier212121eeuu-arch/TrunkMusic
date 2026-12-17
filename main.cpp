@@ -82,6 +82,19 @@ static std::vector<std::string> ListSongs(const std::string& dir)
 // ===================== ECUALIZADOR REAL =====================
 static const int kEqBands = 12;
 static std::atomic<float> g_eq[kEqBands];
+
+// API estable para Bass Music: devuelve la energia real de las bandas graves
+// del audio que pasa por el ecualizador. Rango normalizado 0..1.
+// C linkage + visibilidad default para que dlsym pueda resolver el símbolo.
+extern "C" __attribute__((visibility("default")))
+float TrunkMusic_GetVisualBass()
+{
+    const float b60  = g_eq[0].load(std::memory_order_relaxed);
+    const float b100 = g_eq[1].load(std::memory_order_relaxed);
+    const float b160 = g_eq[2].load(std::memory_order_relaxed);
+    const float bass = b60 * 0.45f + b100 * 0.35f + b160 * 0.20f;
+    return bass < 0.0f ? 0.0f : (bass > 1.0f ? 1.0f : bass);
+}
 static ma_uint32 g_engCh = 2;
 static float g_engSr = 44100.0f;
 static const float kEqFloorDb = -75.0f; // sube si las barras se ven muy bajas
