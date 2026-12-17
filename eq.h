@@ -247,7 +247,16 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
         s->reverbPos = (s->reverbPos + 1) & 8191;
     }
 
-    g_visualBass.store(fminf(1.0f, visualBass * 2.4f), std::memory_order_relaxed);
+    // Pico con retencion suave: evita que Bass Music pierda golpes entre
+    // dos lecturas del hilo principal del juego.
+    const float bassTarget = fminf(1.0f, visualBass * 2.4f);
+    static float visualBassEnvelope = 0.0f;
+    const float bassTau = (bassTarget > visualBassEnvelope) ? 0.012f : 0.115f;
+    const float bassDt = (g_engSr > 0.0f)
+        ? (float)frames / g_engSr : 0.0f;
+    const float bassAlpha = 1.0f - expf(-bassDt / bassTau);
+    visualBassEnvelope += bassAlpha * (bassTarget - visualBassEnvelope);
+    g_visualBass.store(visualBassEnvelope, std::memory_order_relaxed);
     const float* filtered[1] = { tmp.data() };
     TapProcess(node, filtered, inCount, out, outCount);
 }
