@@ -12,14 +12,20 @@
 
 // ---------------- DATOS ----------------
 static std::atomic<float> g_tone[3];          // dB: bajo, medio, agudo
-static std::atomic<float> g_visualBass{0.0f}; // nivel de graves para animaciones del reproductor
+static std::atomic<float> g_visualBass{0.0f};     // nivel sostenido de graves
+static std::atomic<float> g_visualBassHit{0.0f};  // transiente breve por golpe de bajo
 
 // Puente ABI estable para mods externos como Bass Music.
-// Solo expone una lectura atomica; no modifica el audio ni los controles.
 extern "C" __attribute__((visibility("default")))
 float TrunkMusic_GetVisualBass()
 {
     return g_visualBass.load(std::memory_order_relaxed);
+}
+
+extern "C" __attribute__((visibility("default")))
+float TrunkMusic_GetVisualBassHit()
+{
+    return g_visualBassHit.load(std::memory_order_relaxed);
 }
 static const float kToneMax = 15.0f;          // de -15 a +15
 static const float kExtraGain = 4.4f;         // pequeno aumento adicional de musica
@@ -203,13 +209,13 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
             s->bassCompLp[k] += bassA * (x - s->bassCompLp[k]);
             float bass = s->bassCompLp[k];
             float absBass = fabsf(bass);
-            // Publicar la envolvente attack/release ya calculada, no el pico
-            // instantaneo de cada muestra (que hacia temblar la animacion).
-            if (s->bassEnv[k] > visualBass) visualBass = s->bassEnv[k];
+            // Envolvente attack/release para detectar golpes, no la muestra
+            // instantanea. Se publica despues de actualizarla mas abajo.
             const float attack = 1.0f - expf(-1.0f / (0.008f * g_engSr));
             const float releaseBass = 1.0f - expf(-1.0f / (0.150f * g_engSr));
             float envCoef = (absBass > s->bassEnv[k]) ? attack : releaseBass;
             s->bassEnv[k] += envCoef * (absBass - s->bassEnv[k]);
+            if (s->bassEnv[k] > visualBass) visualBass = s->bassEnv[k];
             float bassGain = 1.0f;
             const float threshold = 0.28f;
             if (s->bassEnv[k] > threshold)
@@ -247,7 +253,37 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
         s->reverbPos = (s->reverbPos + 1) & 8191;
     }
 
-    g_visualBass.store(fminf(1.0f, visualBass * 2.4f), std::memory_order_relaxed);
+    // Publicar solamente el análisis del reproductor activo/último activo.
+    // Cada vehículo tiene su propio TapNode; sin esta condición, los callbacks
+    // de otros vehículos podían sobrescribir el nivel visual con graves ajenos.
+    TapNode* tapOwner = reinterpret_cast<TapNode*>(node);
+    if (tapOwner->active.load(std::memory_order_relaxed))
+    {
+        // Pico con retención suave: conserva golpes entre lecturas del juego.
+        // La compresión de escala mantiene diferencias entre golpes moderados
+        // y fuertes sin pegar la señal visual al techo demasiado pronto.
+        const float bassTarget = 1.0f - expf(-fmaxf(0.0f, visualBass) * 1.6f);
+        static float visualBassEnvelope = 0.0f;
+        static float visualBassPrevious = 0.0f;
+        static float visualBassHitEnvelope = 0.0f;
+        const float bassDt = (g_engSr > 0.0f)
+            ? (float)frames / g_engSr : 0.0f;
+
+        // Nivel sostenido para indicadores visuales generales.
+        const float bassTau = (bassTarget > visualBassEnvelope) ? 0.012f : 0.115f;
+        const float bassAlpha = 1.0f - expf(-bassDt / bassTau);
+        visualBassEnvelope += bassAlpha * (bassTarget - visualBassEnvelope);
+        g_visualBass.store(visualBassEnvelope, std::memory_order_relaxed);
+
+        // Detecta el ataque nuevo del grave y conserva el pulso brevemente
+        // para que Bass Music pueda leerlo desde el hilo del juego.
+        const float rise = fmaxf(0.0f, bassTarget - visualBassPrevious);
+        visualBassPrevious = bassTarget;
+        const float hitTarget = fminf(1.0f, fmaxf(0.0f, rise - 0.0015f) * 24.0f);
+        const float hitRelease = expf(-bassDt / 0.065f);
+        visualBassHitEnvelope = fmaxf(hitTarget, visualBassHitEnvelope * hitRelease);
+        g_visualBassHit.store(visualBassHitEnvelope, std::memory_order_relaxed);
+    }
     const float* filtered[1] = { tmp.data() };
     TapProcess(node, filtered, inCount, out, outCount);
 }
