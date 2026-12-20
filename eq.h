@@ -247,18 +247,24 @@ static void EqProcess(ma_node* node, const float** in, ma_uint32* inCount,
         s->reverbPos = (s->reverbPos + 1) & 8191;
     }
 
-    // Pico con retencion suave: evita que Bass Music pierda golpes entre
-    // dos lecturas del hilo principal del juego.
-    // Compresion suave de escala: conserva diferencias entre golpes
-    // moderados y fuertes, sin pegar la señal visual al techo tan pronto.
-    const float bassTarget = 1.0f - expf(-fmaxf(0.0f, visualBass) * 1.6f);
-    static float visualBassEnvelope = 0.0f;
-    const float bassTau = (bassTarget > visualBassEnvelope) ? 0.012f : 0.115f;
-    const float bassDt = (g_engSr > 0.0f)
-        ? (float)frames / g_engSr : 0.0f;
-    const float bassAlpha = 1.0f - expf(-bassDt / bassTau);
-    visualBassEnvelope += bassAlpha * (bassTarget - visualBassEnvelope);
-    g_visualBass.store(visualBassEnvelope, std::memory_order_relaxed);
+    // Publicar solamente el análisis del reproductor activo/último activo.
+    // Cada vehículo tiene su propio TapNode; sin esta condición, los callbacks
+    // de otros vehículos podían sobrescribir el nivel visual con graves ajenos.
+    TapNode* tapOwner = reinterpret_cast<TapNode*>(node);
+    if (tapOwner->active.load(std::memory_order_relaxed))
+    {
+        // Pico con retención suave: conserva golpes entre lecturas del juego.
+        // La compresión de escala mantiene diferencias entre golpes moderados
+        // y fuertes sin pegar la señal visual al techo demasiado pronto.
+        const float bassTarget = 1.0f - expf(-fmaxf(0.0f, visualBass) * 1.6f);
+        static float visualBassEnvelope = 0.0f;
+        const float bassTau = (bassTarget > visualBassEnvelope) ? 0.012f : 0.115f;
+        const float bassDt = (g_engSr > 0.0f)
+            ? (float)frames / g_engSr : 0.0f;
+        const float bassAlpha = 1.0f - expf(-bassDt / bassTau);
+        visualBassEnvelope += bassAlpha * (bassTarget - visualBassEnvelope);
+        g_visualBass.store(visualBassEnvelope, std::memory_order_relaxed);
+    }
     const float* filtered[1] = { tmp.data() };
     TapProcess(node, filtered, inCount, out, outCount);
 }
